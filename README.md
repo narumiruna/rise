@@ -136,7 +136,17 @@ The response contains `目前共 0 則訊息。` for a new chat. Change `update_
 
 ## Deploy
 
-Keep the Worker name `durable-object-starter`, the Durable Object class names and the bot identity unchanged when updating the existing deployment. This preserves the Worker URL, webhook and existing chat data. No tunnel is needed.
+Wrangler deploys the Worker as `rise` at `https://rise.<your-subdomain>.workers.dev`. No tunnel is needed.
+
+### Rename an existing Worker before deploying
+
+Skip this section for new installations or if the Worker is already named `rise`. Deploying `rise` as a separate Worker does not carry over chat history, access rules or provider settings.
+
+1. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Verify that the new admin URL shows the existing chats and settings. If the rename fails or the data is missing, stop before deploying.
+2. Check the bot's URL with [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If it matches the old webhook, call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates. If you do not recognize the URL, stop and check the bot token.
+3. Run `just webhook https://rise.your-subdomain.workers.dev` with your current Cloudflare account subdomain.
+
+### Deploy and register the webhook
 
 1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.secrets.production`.
 2. Keep Worker secrets in `.secrets.production` at the repository root. If upgrading, rename `.dev.vars.production` to `.secrets.production` and move only `BOT_TOKEN` from `.env` into it. Preserve the existing secret values.
@@ -163,10 +173,10 @@ Keep the Worker name `durable-object-starter`, the Durable Object class names an
 4. If webhook registration fails, the Worker is already deployed. To retry without deploying again, use the HTTPS URL that Wrangler printed:
 
    ```sh
-   npm run webhook -- https://durable-object-starter.your-subdomain.workers.dev
+   npm run webhook -- https://rise.your-subdomain.workers.dev
    ```
 
-   With `just`, run `just webhook` if Wrangler printed `https://durable-object-starter.narumi-7be.workers.dev`. For any other deployment, pass its URL explicitly: `just webhook https://durable-object-starter.your-subdomain.workers.dev`.
+   With `just`, run `just webhook` if Wrangler printed `https://rise.narumitw.workers.dev`. For any other deployment, pass its URL explicitly: `just webhook https://rise.your-subdomain.workers.dev`.
 
    Send `/id` in a private chat with the bot to check that it replies.
 

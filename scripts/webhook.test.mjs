@@ -2,17 +2,18 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
 
-const origin = "https://durable-object-starter.fixture.workers.dev"
+const origin = "https://rise.fixture.workers.dev"
 const url = `${origin}/telegram/TestBot`
 const secrets = { BOT_TOKEN: "mock-bot", WEBHOOK_SECRET: "mock-webhook" }
 
 test("only the last deployment can supply the Worker URL", () => {
-  const record = (targets) =>
-    JSON.stringify({ type: "deploy", worker_name: "durable-object-starter", targets })
+  const record = (targets, workerName = "rise") =>
+    JSON.stringify({ type: "deploy", worker_name: workerName, targets })
   const output = `${record([origin])}\n${record(["example.org", origin])}\n{"type":"build"}\n`
   assert.equal(deployedWorkerUrl(output), origin)
+  assert.throws(() => deployedWorkerUrl(record([origin], "other")), /Webhook not registered/)
   for (const target of [
-    "http://durable-object-starter.fixture.workers.dev",
+    "http://rise.fixture.workers.dev",
     `${origin}.invalid`,
     `${origin}/path`,
     "https://other.fixture.workers.dev",
