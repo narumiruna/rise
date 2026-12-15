@@ -84,7 +84,13 @@ export class ProviderAuth {
   }
 
   status(id: string, endpoint?: string) {
-    if (id === workers) return { source: "binding" as const, revision: 0, secretAvailable: false }
+    if (id === workers)
+      return {
+        source: "binding" as const,
+        revision: 0,
+        secretAvailable: false,
+        credentialUnreadable: false,
+      }
     return this.#credentials.status(id, endpoint)
   }
 

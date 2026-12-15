@@ -5,6 +5,7 @@ import type { ProviderActions } from "./agent-settings"
 
 export function ConnectionStatus({ provider }: { provider: AgentProvider }) {
   if (provider.unavailable) return <Badge color="orange">不支援</Badge>
+  if (provider.credentialUnreadable) return <Badge color="orange">憑證無法讀取</Badge>
   return provider.source ? <Badge color="green">已連線</Badge> : <Badge color="gray">未連線</Badge>
 }
 
@@ -119,7 +120,17 @@ export function Connection({
   active: boolean
   endpointChanged: boolean
 }) {
-  const { id, name, source, unavailable, apiKey, oauth, secretAvailable, missingSecret } = provider
+  const {
+    id,
+    name,
+    source,
+    unavailable,
+    apiKey,
+    oauth,
+    secretAvailable,
+    missingSecret,
+    credentialUnreadable,
+  } = provider
   const { encryptionAvailable, login } = settings
   const pending = login && login.state !== "failed" ? login : null
   const current = settings.current.provider === id
@@ -132,6 +143,12 @@ export function Connection({
       {unavailable && (
         <Text as="p" color="orange" highContrast size="2">
           {unavailable}
+        </Text>
+      )}
+      {credentialUnreadable && (
+        <Text as="p" color="orange" highContrast size="2">
+          無法讀取已儲存的憑證。請先將 <Code>ENCRYPTION_KEY</Code> 還原為原值，再檢查本機設定。
+          若無法還原，請中斷連線後重新設定憑證。
         </Text>
       )}
       {source && (
@@ -155,22 +172,22 @@ export function Connection({
             檢查本機設定
           </Button>
         )}
-        {active && source && source !== "binding" && (
+        {active && source !== "binding" && (source || credentialUnreadable) && (
           <ConfirmRemoval
             label="中斷連線"
             disabled={locked}
-            description={`將停止使用 ${name}，並移除管理頁儲存的憑證。不會自動改用其他來源。${current ? "所有聊天室將暫停 AI 回覆，直到重新連線或改選其他模型。" : ""}`}
+            description={`將停止使用 ${name}，並移除管理頁儲存的憑證。${credentialUnreadable ? "移除後無法復原。" : ""}不會自動改用其他來源。${current ? "所有聊天室將暫停 AI 回覆，直到重新連線或改選其他模型。" : ""}`}
             onConfirm={() => onProvider({ action: "disconnect", id }, `${name} 已中斷連線。`)}
           />
         )}
       </Flex>
-      {!unavailable && source !== "binding" && (
+      {endpointChanged && (
+        <Text as="p" color="orange" highContrast size="2">
+          端點已變更。請先儲存或捨棄變更，再管理連線。
+        </Text>
+      )}
+      {!unavailable && !credentialUnreadable && source !== "binding" && (
         <>
-          {endpointChanged && (
-            <Text as="p" color="orange" highContrast size="2">
-              端點已變更。請先儲存或捨棄變更，再管理連線。
-            </Text>
-          )}
           {!encryptionAvailable && (apiKey || oauth) && (
             <Text as="p" size="2">
               請先在 Worker 設定 <Code>ENCRYPTION_KEY</Code>，才能儲存金鑰或登入帳號。

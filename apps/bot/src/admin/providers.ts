@@ -74,7 +74,7 @@ export class Providers {
   #provider(id: string): AgentProvider | undefined {
     const config = this.#endpoint(id)
     if (!config && !builtins.has(id)) return
-    const { source, secretAvailable } = this.auth.status(id, config?.endpoint)
+    const { source, secretAvailable, credentialUnreadable } = this.auth.status(id, config?.endpoint)
     if (config) {
       return {
         id,
@@ -82,6 +82,7 @@ export class Providers {
         endpoint: config.endpoint,
         source,
         secretAvailable,
+        credentialUnreadable,
         apiKey: true,
         oauth: false,
         missingSecret: null,
@@ -95,7 +96,13 @@ export class Providers {
     if (!entry) return
     const secret =
       id === "openai" ? "OPENAI_API_KEY" : id === "anthropic" ? "ANTHROPIC_API_KEY" : null
-    return { ...entry, source, secretAvailable, missingSecret: source ? null : secret }
+    return {
+      ...entry,
+      source,
+      secretAvailable,
+      credentialUnreadable,
+      missingSecret: source ? null : secret,
+    }
   }
 
   settings(): AgentSettings {

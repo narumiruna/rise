@@ -200,6 +200,37 @@ export function registerProviderTests({
     assert.doesNotMatch(JSON.stringify(external.at(-1)), /think harder|think less/)
   })
 
+  test("Unreadable API keys require a disconnect before replacement and never fall back", async () => {
+    const state = "unreadable-keys"
+    await restart(state)
+    await save(custom)
+    await connect("private-studio-key")
+    await connect("private-other-key", "openai")
+    await restart(state, { CUSTOM_PROVIDER_ORIGINS: env.CUSTOM_PROVIDER_ORIGINS })
+    const missingKey = await api("")
+    assert.deepEqual(
+      missingKey.providers
+        .filter((p) => p.credentialUnreadable)
+        .map((p) => p.id)
+        .sort(),
+      ["openai", custom.id],
+    )
+    await restart(state, { ...env, ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } })
+    for (const id of ["openai", custom.id]) {
+      assert.deepEqual(await check(id), { configured: false })
+      const provider = (await api("")).providers.find((p) => p.id === id)
+      assert.equal(provider.source, null)
+      assert.equal(provider.credentialUnreadable, true)
+      await connect("private-other-key", id, 409)
+      const updated = await action({ action: "disconnect", id })
+      const cleared = updated.providers.find((p) => p.id === id)
+      assert.equal(cleared.source, null)
+      assert.equal(cleared.credentialUnreadable, false)
+      await connect("private-other-key", id)
+      assert.deepEqual(await check(id), { configured: true })
+    }
+  })
+
   test("Provider catalog exercises a chat model for each advertised Pi API key provider", async () => {
     await restart("catalog", encryption)
     const { providers } = await api("")

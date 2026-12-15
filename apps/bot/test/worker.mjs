@@ -892,6 +892,10 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
   assert.deepEqual(settings.current, glm)
   assert.deepEqual(settings.allowed, [glm])
   assert.deepEqual(await check(), { configured: false })
+  const codexProvider = async () =>
+    (await (await agent()).json()).providers.find((p) => p.id === codex.provider)
+  assert.equal((await codexProvider()).credentialUnreadable, true)
+  await providerApi("providers", { action: "login", id: codex.provider }, 409)
   assert.equal((await grants()).legacy, true)
   assert.equal((await grants()).source, null)
   assert.deepEqual(await (await admin()).json(), [
@@ -903,6 +907,7 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
 
   await restart(state)
   assert.deepEqual(await check(), { configured: true })
+  assert.equal((await codexProvider()).credentialUnreadable, false)
   const converted = await grants()
   assert.equal(converted.legacy, false)
   assert.equal(converted.source, "oauth")
@@ -954,7 +959,11 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
   assert.equal((await delivered(202, 3)).text, "OpenAI reply")
   assert.equal(login.refreshes, refreshes + 1)
   assert.equal(login.attempts, attempts)
+  await restart(state, wrongKey)
+  assert.deepEqual(await check(), { configured: false })
+  assert.equal((await codexProvider()).credentialUnreadable, true)
   await providerApi("providers", { action: "disconnect", id: codex.provider })
+  assert.equal((await codexProvider()).credentialUnreadable, false)
   assert.equal((await grants()).legacy, false)
   // A stale legacy entry restored alongside the newer disconnect record
   // cannot silently reauthorize an account.
@@ -970,6 +979,10 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
     deliveries.filter((d) => d.chat_id === 201).map((d) => d.reply_parameters.message_id),
     [1, 2, 4],
   )
+  login.approved = true
+  await providerApi("providers", { action: "login", id: codex.provider })
+  await untilState("connected")
+  assert.equal((await codexProvider()).source, "oauth")
 })
 
 test("disconnect before reading a legacy grant is durable; a stale model is not silently replaced", async () => {

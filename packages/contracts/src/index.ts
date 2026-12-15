@@ -8,6 +8,7 @@ export type AgentProvider = {
   missingSecret: string | null
   unavailable?: string
   source: "binding" | "secret" | "apiKey" | "oauth" | null
+  credentialUnreadable: boolean
   secretAvailable: boolean
   apiKey: boolean
   oauth: boolean

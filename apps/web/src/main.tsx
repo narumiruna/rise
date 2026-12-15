@@ -178,6 +178,10 @@ function App() {
                   "/api/agent/providers/check",
                   { id: provider.id },
                 )
+                if (!configured || provider.credentialUnreadable) {
+                  const agent = await request<AgentSettings>(session.token, "/api/agent")
+                  setSession({ ...session, agent })
+                }
                 return `${provider.name}：${configured ? "本機已設定" : "本機未設定或憑證無法使用"}。未驗證帳號權限或額度。`
               })
             }

@@ -113,7 +113,9 @@ export class Credentials {
     ) {
       source = record.source
     }
-    return { source, revision, secretAvailable }
+    const credentialUnreadable =
+      source === null && (record?.source === "apiKey" || record?.source === "oauth")
+    return { source, revision, secretAvailable, credentialUnreadable }
   }
 
   #save(id: string, record: Stored) {

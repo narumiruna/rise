@@ -72,6 +72,7 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 
 - **API key:** Enter it in the provider's key field and select **儲存金鑰**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
 - **Device login:** Select **使用裝置碼登入（OAuth）**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
+- **Unreadable credential:** If **檢查本機設定** reports **憑證無法讀取**, ask the deployment operator to restore the original `ENCRYPTION_KEY` first. Check again after deployment. If recovery is impossible, select **中斷連線** and confirm. This permanently removes only that provider's saved credential. Set up the connection again.
 - **Disconnect:** Switch the bot first to avoid interrupted replies. **中斷連線** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
 
 ### Custom OpenAI-compatible providers
@@ -85,7 +86,7 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 
 All routes require the admin bearer token and return `Cache-Control: no-store`. Invalid settings return 400, unauthorized requests 401, conflicts 409 and failed upstream discovery 502. Responses never include saved keys or tokens.
 
-- `GET /api/agent` returns the policy, catalog, local connection sources and current login. `PUT /api/agent` accepts the policy below. The old `{provider, modelId}` form selects only a connected, already allowed model.
+- `GET /api/agent` returns the policy, catalog, local connection sources and current login. A provider with an unreadable saved credential has `source: null` and `credentialUnreadable: true`. `PUT /api/agent` accepts the policy below. The old `{provider, modelId}` form selects only a connected, already allowed model.
 - `POST /api/agent/providers` accepts [ProviderAction](packages/contracts/src/index.ts). Use `GET /api/agent/login` to poll a login and its operation ID to cancel. The original `/api/agent/codex` route still supports POST, GET and DELETE.
 - `POST /api/agent/providers/check` accepts `{id}`. `POST /api/agent/providers/discover` and custom `setKey` actions require the saved `endpoint` as well as `id` to reject stale edits.
 
