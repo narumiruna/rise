@@ -1,3 +1,18 @@
+export type AdminStatus = {
+  tokenEnabled: boolean
+  hasPasskeys: boolean
+  session: {
+    method: "token" | "passkey"
+    showPrompt: boolean
+    verifiedAt: number
+    passkeys: { id: string; name: string; createdAt: number; lastUsedAt: number | null }[]
+  } | null
+}
+
+export type PasskeyAction =
+  | { action: "login" | "register" | "enable" | "disable" | "reauth" }
+  | { action: "remove"; id: string }
+
 export type AgentModel = { provider: string; modelId: string }
 export type AgentPolicy = { current: AgentModel; allowed: AgentModel[]; thinkingLevel: string }
 export type CustomProvider = { id: string; name: string; endpoint: string; modelIds: string[] }

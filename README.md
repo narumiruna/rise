@@ -9,13 +9,14 @@ The Worker queues approved questions so Telegram doesn't have to wait for the mo
 ```mermaid
 flowchart TB
     Telegram <-->|Webhook / command reply| Worker[Rise Worker]
-    Admin[Admin page] -->|Admin API / bearer token| Worker
+    Admin[Admin page] -->|Admin session cookie| Worker
+    Automation -->|Bearer token when enabled| Worker
 
     subgraph DOs[Durable Objects]
         Access["ChatAccess (shared)"]
         Session["ChatSession (per chat)"]
     end
-    Worker -->|Check or update access| Access
+    Worker -->|Admin authentication and chat access| Access
     Worker -->|Queue approved questions| Session
     Access <-->|Login and refresh| OAuth[OAuth providers]
     Access <-->|Policy check and credentials| Pi[Pi Durable]
@@ -71,7 +72,7 @@ If registration fails, see [Webhook Registration](#webhook-registration).
 ### Verification
 
 1. Send `/id` in a private chat with the bot.
-2. Sign in to the Worker URL with `ADMIN_TOKEN`. Approve the returned `chat_id`.
+2. Open the Worker's HTTPS URL. Sign in with `ADMIN_TOKEN` and approve the returned `chat_id`. You can dismiss the optional passkey prompt without interrupting setup.
 3. Send a question and confirm that the bot replies.
 
 ## Usage
@@ -86,6 +87,18 @@ The admin interface uses Traditional Chinese. This guide uses English translatio
 
 All approved chats share the provider account and its costs.
 
+### Admin Sign-In
+
+New installations and upgrades start with `ADMIN_TOKEN` enabled. Use a stable HTTPS URL. The first eligible token sign-in shows a one-time prompt in **Chat Management**. Select **Go to Security Settings** or open **Security Settings** later. Dismissing the prompt applies to the shared admin account, not just this browser.
+
+1. Optionally enter a name, choose **Create passkey** and follow the browser prompt. Use a current browser with WebAuthn support. No identity provider is required. Keep `ADMIN_TOKEN` in the deployment secrets even if you disable token sign-in.
+2. Sign out and select **Sign in with a passkey**. A session survives page reloads and expires after seven days. Sign out on shared devices to revoke the session immediately.
+3. To add another passkey, use **Security Settings**. Rise asks you to verify again if your last verification was five or more minutes ago. To remove a passkey, verify again. Removal revokes its Rise sessions but does not necessarily delete the copy in your password manager.
+
+**Passkey-only mode:** Before switching off **Admin token**, check for integrations that send `Authorization: Bearer <ADMIN_TOKEN>` and register a backup passkey if possible. Verify with a registered passkey to confirm. This disables token sign-in, token reauthentication and Bearer access to all admin APIs. It revokes token sessions, including the one you used to change the setting; Rise continues your session with the verified passkey. Telegram webhooks and provider credentials are unaffected.
+
+You cannot remove the last passkey while token access is off. Verify with a passkey to turn it back on. This also restores Bearer access with the current token. If the token may be compromised, [rotate it](#admin-access-recovery) instead.
+
 ### Credentials and Device Login
 
 To save API keys or OAuth grants, set `ENCRYPTION_KEY` in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
@@ -99,6 +112,8 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 - **Disconnect:** To avoid interrupted replies, switch the bot to another provider before disconnecting the current one. Disconnecting in Rise does not revoke access at the provider.
 
 ## Privacy
+
+Rise stores passkey public keys, names and verification metadata in the shared admin Durable Object. It stores session ID digests, not the session cookies. Your authenticator handles the private key and device unlock. Rise does not receive your fingerprint, face data or PIN.
 
 Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation.
 
@@ -116,6 +131,13 @@ npm run webhook -- https://rise.your-subdomain.workers.dev
 
 Send `/id` in a private chat with the bot to check that it replies.
 
+### Admin Access Recovery
+
+- **Lost device or unsupported browser:** Try another passkey or choose **Use admin token** if enabled. Remove lost or unrecognized passkeys in **Security Settings**. Register and test a replacement.
+- **No usable passkey and token access is off:** An authorized Cloudflare deployment operator must generate a fresh, never-used `ADMIN_TOKEN` (for example, with `openssl rand -hex 32`). Replace only that value in `.secrets.production`, verify the target account and run `npm run deploy`. If you change the Worker secret through Cloudflare, also update your deployment source. Never commit the secret.
+- **After rotation:** A new token re-enables token and Bearer access, invalidates all sessions and pending challenges, and preserves registered passkeys. Verify the new token and review the passkeys. Update authorized API clients, or switch token access off again. Redeploying the same value does not change the setting. Do not restore an old token.
+- **Changing the admin URL:** Sessions and passkeys are scoped to the exact origin. Before changing it, enable and test token access at the old URL. Sign in with the token and register a new passkey at the new URL before disabling token access again. Disable old routes you no longer need.
+
 ### Worker Migration
 
 Skip this section for new installations or if the Worker is already named `rise`. Deploying `rise` as a separate Worker does not carry over chat history, access rules or provider settings.
@@ -128,6 +150,9 @@ Skip this section for new installations or if the Worker is already named `rise`
 
 - **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
 - **Unreadable credential:** If **Check Local Settings** reports **Unreadable Credential**, ask the operator to restore the original `ENCRYPTION_KEY`. Check again after deployment. If recovery is impossible, confirm **Disconnect** and set up the connection again.
+- **Device checks:** On an approved HTTPS test site, register a passkey with a physical device. Test cancellation, sign-out, sign-in and password manager sync. After removal, confirm that the passkey no longer grants access. Local virtual authenticators cannot verify native prompts or sync.
+- **Deployment checks:** Verify the Cloudflare route and relying party ID (the exact hostname). Check automated clients before testing token disablement. Confirm that cancellation leaves access unchanged, both switch directions require passkey verification and a same-token deployment preserves the setting. While token access is off, rotate the test token. Check that only the new token works, old sessions fail and registered passkeys still work. Stop rollout if any check fails.
+- **Passkey rollback:** A version without these controls will accept Bearer tokens again. Fix forward if passkey-only access is required. Otherwise rotate the token, update authorized clients and roll back the Worker and UI together. Keep the new token on the next upgrade.
 - **Rollback:** Check that the older Worker understands the selected model, queued messages and latest credentials. Older versions cannot read converted grants or enforce the allowed list. If incompatible, pause affected chats and fix forward or have the owner reauthorize. Do not restore a stale grant or overwrite newer chat permissions by restoring the entire admin object.
 - **Account owner:** After confirming provider terms, permissions and cost approval, complete any MFA and verify the intended model in an isolated chat. Local checks do not establish billing, quota or production behavior.
 
@@ -161,7 +186,7 @@ To try the admin UI and commands locally, use test values only:
 npm run dev -- --local --var ADMIN_TOKEN:dev-check --var WEBHOOK_SECRET:dev-test-hook
 ```
 
-Sign in at the local URL with `dev-check` and approve chat `123`. In another terminal, run:
+For the admin UI, open `http://localhost:8787` (adjust the port if necessary). Use `localhost`, not an IP address. Sign in with `dev-check` and approve chat `123`. In another terminal, run:
 
 ```sh
 curl -sS http://127.0.0.1:8787/telegram/RiseBot \

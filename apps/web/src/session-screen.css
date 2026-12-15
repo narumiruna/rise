@@ -54,6 +54,33 @@
 .session-content {
   grid-row: 2;
 }
+.session-content .rt-Button.rt-variant-solid:enabled {
+  background: var(--forest);
+}
+.session-content .rt-Button.rt-variant-solid:enabled:hover {
+  background: var(--forest-dark);
+}
+.session-content .rt-Button.rt-variant-ghost {
+  color: var(--forest);
+  margin: 0;
+}
+.session-content details {
+  color: var(--ink-muted);
+  font-size: 0.9375rem;
+}
+.session-content summary {
+  cursor: pointer;
+  color: var(--forest);
+  padding-block: 0.5rem;
+}
+.token-field {
+  display: grid;
+  gap: 0.5rem;
+}
+.token-field > div {
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
 .session-content form {
   display: grid;
   gap: 0.75rem;

@@ -1,0 +1,140 @@
+.security-settings {
+  max-inline-size: 66rem;
+  display: grid;
+  gap: 1.125rem;
+  color: var(--ink-muted);
+}
+.security-settings > section {
+  min-inline-size: 0;
+  padding: clamp(1rem, 2.25vw, 1.5rem);
+  border: 1px solid var(--surface-line);
+  border-radius: 0.75rem;
+  background: white;
+  box-shadow: 0 2px 5px #213e2305;
+}
+.security-row,
+.security-settings h2,
+.passkey-form,
+.passkeys li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.security-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.security-settings h2 {
+  gap: 0.625rem;
+}
+.security-settings :where(h2, .passkey-symbol) > svg {
+  flex: none;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+}
+.security-settings :where(h2, .security-row, ul) + p {
+  margin-block-start: 0.5rem;
+  line-height: 1.6;
+}
+.passkey-form {
+  inline-size: min(26rem, 100%);
+  flex-wrap: wrap;
+  align-items: end;
+  color: var(--ink);
+}
+.passkey-form > div {
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+}
+.passkey-form label {
+  display: block;
+  margin-block-end: 0.375rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.security-settings .rt-TextFieldRoot,
+.security-dialog .rt-TextFieldRoot {
+  box-shadow: inset 0 0 0 1px var(--gray-10);
+}
+.passkeys {
+  list-style: none;
+  margin: 1.25rem 0 0;
+  padding: 0;
+}
+.passkeys li,
+.security-settings .passkeys-empty {
+  margin-block-start: 1.25rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--surface-line);
+}
+.passkey-symbol {
+  display: grid;
+  place-items: center;
+  background: var(--garden-soft);
+  color: var(--forest);
+  border-radius: 0.625rem;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+}
+.passkeys li > div {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.passkeys strong {
+  color: var(--ink);
+}
+.passkeys p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-block-start: 0.25rem;
+}
+.passkeys .rt-Button {
+  margin: 0;
+  padding-inline: 0.625rem;
+}
+.security-dialog {
+  box-sizing: border-box;
+  inline-size: min(27rem, 100% - 2rem);
+  padding: clamp(1.25rem, 4vw, 1.75rem);
+  color: var(--ink);
+  background: var(--surface-main);
+  border: 0;
+  border-radius: 1.25rem;
+  box-shadow: 0 15px 70px #08231536;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.security-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: #0c261d66;
+  backdrop-filter: blur(3px);
+}
+.security-dialog p {
+  font-size: 0.9375rem;
+  color: var(--ink-muted);
+  line-height: 1.7;
+}
+.security-dialog strong {
+  display: block;
+  margin-block-start: 0.5rem;
+  color: var(--ink);
+}
+.security-dialog .rt-Button.rt-variant-ghost {
+  display: flex;
+  margin: 0.5rem auto 0;
+  font-size: 0.875rem;
+  color: var(--forest);
+}
+.admin-shell .security-dialog form .rt-Button[type="submit"][data-accent-color="red"]:enabled {
+  background: #a03830;
+}
+@media (width <= 34rem) {
+  .passkey-form .rt-Button {
+    inline-size: 100%;
+  }
+  .passkey-symbol {
+    display: none;
+  }
+}

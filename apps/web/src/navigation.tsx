@@ -2,13 +2,21 @@ import { ChatBubbleIcon, CubeIcon, ExitIcon, HamburgerMenuIcon } from "@radix-ui
 import { Button, Text } from "@radix-ui/themes"
 import { useEffect, useRef, useState } from "react"
 import { BrandIcon } from "./brand-icon"
+import { ShieldIcon } from "./security-icons"
+
+export const securityPage = { id: "Security", title: "安全設定", icon: ShieldIcon } as const
 
 const pages = [
   { id: "Chats", title: "聊天管理", icon: ChatBubbleIcon },
   { id: "Model Providers", title: "模型設定", icon: CubeIcon },
+  securityPage,
 ] as const
 
 type Page = (typeof pages)[number]
+
+function pageUrl(page: Page) {
+  return `?${new URLSearchParams({ section: page.id })}`
+}
 
 function readPage() {
   const section = new URLSearchParams(window.location.search).get("section")
@@ -22,7 +30,13 @@ export function usePage() {
     window.addEventListener("popstate", backOrForward)
     return () => window.removeEventListener("popstate", backOrForward)
   }, [])
-  return { page, setPage }
+  return {
+    page,
+    setPage(next: Page) {
+      window.history.pushState(null, "", pageUrl(next))
+      setPage(next)
+    },
+  }
 }
 
 export function SideNavigation({
@@ -87,7 +101,7 @@ export function SideNavigation({
         {pages.map((item) => (
           <a
             key={item.id}
-            href={`?${new URLSearchParams({ section: item.id })}`}
+            href={pageUrl(item)}
             aria-current={page === item ? "page" : undefined}
             onClick={(event) => {
               if (
@@ -104,7 +118,6 @@ export function SideNavigation({
                 trigger.current?.focus()
                 return
               }
-              window.history.pushState(null, "", event.currentTarget.href)
               setPage(item)
             }}
           >

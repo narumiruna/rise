@@ -9,17 +9,29 @@ import type {
 } from "@narumitw/rise-contracts"
 import type { ModelEnv, Snapshot } from "../agent/models"
 import { Providers } from "./providers"
+import { admin } from "./routes"
+import { AdminSessions } from "./sessions"
+import { withAdmin } from "./sign-in"
 
 export class ChatAccess extends DurableObject {
   #providers: Providers
+  #sessions: AdminSessions
 
   constructor(ctx: DurableObjectState, env: ModelEnv) {
     super(ctx, env)
     this.#providers = new Providers(ctx.storage, env)
-    void ctx.blockConcurrencyWhile(() => this.#providers.auth.trackSecrets())
+    this.#sessions = new AdminSessions(ctx.storage, env.ADMIN_TOKEN)
+    void ctx.blockConcurrencyWhile(async () => {
+      await this.#providers.auth.trackSecrets()
+      await this.#sessions.initialize()
+    })
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0)",
     )
+  }
+
+  override fetch(request: Request) {
+    return withAdmin(request, this.#sessions, (body) => admin(request, this, body))
   }
 
   override alarm() {
