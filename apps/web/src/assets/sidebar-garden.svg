@@ -1,0 +1,28 @@
+<svg viewBox="0 0 240 260" preserveAspectRatio="xMinYMax meet" xmlns="http://www.w3.org/2000/svg"><defs><g id="leaf">
+      <path d="M0 0C-66 7-131-47-130-119C-128-185-45-243-14-293C-3-243 76-183 74-119C72-64 31-44 0 0Z"/>
+      <path fill="none" stroke="#e4e6bd" stroke-width="1.6" opacity=".57" d="M5 6 Q-54-85 -15-268 M-17-43Q-50-50-97-107 M-26-94Q-70-120-90-161 M-27-143Q-56-180-57-201 M-19-58Q24-93 47-141 M-26-112Q16-154 22-197 M-25-171Q-5-209-5-232"/>
+    </g>
+    <g id="petal">
+      <path d="M0 2 C-17-5-91-49-86-105 C-82-162-20-169 3-161 C44-177 84-136 82-97 C79-60 23-8 0 2Z"/>
+      <path d="M0-7Q-9-51-3-94M-4-12Q-28-44-36-72M7-14Q21-29 36-66M-2-9Q-11-19-30-35M5-19Q12-43 16-65" fill="none" stroke="#9f8650" opacity=".51" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+    <g id="flower">
+      <use href="#petal" fill="currentColor" transform="rotate(-38) scale(1.08)"/>
+      <use href="#petal" fill="currentColor" transform="rotate(38) scale(1.07)"/>
+      <use href="#petal" transform="rotate(-111) scale(.89)"/>
+      <use href="#petal" transform="rotate(111) scale(.9)"/>
+      <use href="#petal" transform="rotate(180) scale(.96)"/>
+      <circle r="18" fill="#ce9449"/>
+      <circle r="10" fill="#f6c875"/>
+    </g>
+  </defs>
+ <g fill="none" stroke="#9bb39b" stroke-width="1.5"><path d="M-20 272Q50 174 53 92M-4 265Q25 182 145 139M-4 250Q86 238 173 65M53 205Q90 174 109 89"/></g>
+ <g opacity=".86"><use href="#leaf" transform="translate(59 194) rotate(19) scale(.29 .39)" fill="#b4c8a8"/><use href="#leaf" transform="translate(96 179) rotate(61) scale(-.21 .27)" fill="#9db79d"/>
+ <use href="#leaf" transform="translate(84 208) rotate(82) scale(-.23 .31)" fill="#b8cbb4"/><use href="#leaf" transform="translate(125 146) rotate(-4) scale(.17 .26)" fill="#bacdab"/>
+ <use href="#leaf" transform="translate(42 175) rotate(-26) scale(.25 .3)" fill="#96b49b"/><use href="#leaf" transform="translate(33 206) rotate(-54) scale(.28 .36)" fill="#729e87"/>
+ <use href="#leaf" transform="translate(19 238) rotate(51) scale(.28 .45)" fill="#8bae92"/><use href="#leaf" transform="translate(6 262) rotate(19) scale(.31 .35)" fill="#618a74"/>
+ <use href="#leaf" transform="translate(22 249) rotate(80) scale(-.34 .41)" fill="#a6bc96"/><use href="#leaf" transform="translate(1 248) rotate(57) scale(-.29 .37)" fill="#7fa387"/>
+ <use href="#leaf" transform="translate(139 117) rotate(53) scale(-.13 .23)" fill="#a5c3ad"/><use href="#leaf" transform="translate(154 100) rotate(-10) scale(.10 .17)" fill="#cad8b5"/></g>
+ <use href="#flower" transform="translate(54 91) rotate(-17) scale(.248)" color="#fffdf0" fill="#fffcf0"/><use href="#flower" transform="translate(148 151) rotate(25) scale(.147)" color="#fffdf2" fill="#fffdf3"/>
+ <use href="#flower" transform="translate(169 64) rotate(33) scale(.064)" color="#efb945" fill="#f6cd6a"/><use href="#flower" transform="translate(109 90) rotate(-25) scale(.085)" color="#eed068" fill="#efc354"/>
+ </svg>

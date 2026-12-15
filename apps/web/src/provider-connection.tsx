@@ -6,7 +6,7 @@ import type { ProviderActions } from "./agent-settings"
 export function ConnectionStatus({ provider }: { provider: AgentProvider }) {
   if (provider.unavailable) return <Badge color="orange">不支援</Badge>
   if (provider.credentialUnreadable) return <Badge color="orange">憑證無法讀取</Badge>
-  return provider.source ? <Badge color="green">已連線</Badge> : <Badge color="gray">未連線</Badge>
+  return provider.source ? <Badge color="green">已設定</Badge> : <Badge color="gray">未設定</Badge>
 }
 
 export function ConfirmRemoval({
@@ -99,7 +99,7 @@ function DeviceLogin({
   )
 }
 
-const sources = {
+export const sources = {
   binding: "Workers AI binding（不需要金鑰）",
   secret: "Worker Secret",
   apiKey: "管理頁儲存的 API 金鑰",

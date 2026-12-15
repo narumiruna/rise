@@ -131,6 +131,18 @@ function App() {
     )
 
   const active = page.id === "Model Providers"
+  const notice = (
+        <div className={active ? "agent-notice" : undefined}>
+          {noticePage === page && error && (
+            <Text as="p" role="alert" color="red" highContrast>
+              {error}
+            </Text>
+          )}
+          <Text as="p" role="status" size="2" color="green" highContrast>
+            {noticePage === page && !error && (busy ? "處理中…" : status)}
+          </Text>
+        </div>
+  )
   const post = <T,>(path: string, body: unknown) =>
     request<T>(session.token, path, { method: "POST", body: JSON.stringify(body) })
 
@@ -146,23 +158,15 @@ function App() {
           setStatus("")
         }}
       />
-      <main aria-busy={busy}>
+      <main aria-busy={busy} className={active ? "settings-page" : undefined}>
         <Heading as="h1" id="page-heading" tabIndex={-1}>
           {page.title}
         </Heading>
-        <div className={active ? "agent-notice" : undefined}>
-          {noticePage === page && error && (
-            <Text as="p" role="alert" color="red" highContrast>
-              {error}
-            </Text>
-          )}
-          <Text as="p" role="status" size="2" color="green" highContrast>
-            {noticePage === page && !error && (busy ? "處理中…" : status)}
-          </Text>
-        </div>
+        {!active && notice}
         <div hidden={!active}>
           <AgentSettingsForm
             settings={session.agent}
+            notice={notice}
             active={active}
             busy={busy}
             onProvider={(action, message) =>

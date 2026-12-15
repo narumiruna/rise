@@ -5,7 +5,7 @@ import { BrandIcon } from "./brand-icon"
 
 const pages = [
   { id: "Chats", title: "聊天管理", icon: ChatBubbleIcon },
-  { id: "Model Providers", title: "模型供應商", icon: CubeIcon },
+  { id: "Model Providers", title: "模型設定", icon: CubeIcon },
 ] as const
 
 type Page = (typeof pages)[number]
@@ -113,7 +113,8 @@ export function SideNavigation({
           </a>
         ))}
       </nav>
-      <Button className="sign-out" type="button" variant="soft" disabled={busy} onClick={onSignOut}>
+      <div className="sidebar-garden" aria-hidden="true" />
+      <Button className="sign-out" type="button" variant="ghost" disabled={busy} onClick={onSignOut}>
         <ExitIcon aria-hidden /> 登出
       </Button>
     </aside>
