@@ -28,7 +28,7 @@ export function CodexLogin({
       </Flex>
       {status.state === "unavailable" ? (
         <Text as="p" size="2">
-          請先在 Cloudflare Worker 設定 <Code>CODEX_ENCRYPTION_KEY</Code> Secret，使用 64
+          請先在 Cloudflare Worker 設定 <Code>ENCRYPTION_KEY</Code> Secret，使用 64
           位十六進位隨機金鑰來加密登入憑證。
         </Text>
       ) : (

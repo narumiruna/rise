@@ -56,11 +56,11 @@ The admin page uses `GET /api/agent` for the selected model and provider catalog
 
 ### Connect OpenAI Codex with ChatGPT
 
-1. Set `CODEX_ENCRYPTION_KEY` to an independent 32-byte random key encoded as 64 hex characters. To use the deploy script, run this once with the existing private `.secrets.production` file, then deploy as described below. Skip this command if the Worker already has the key. Do not regenerate it on each deploy.
+1. Set `ENCRYPTION_KEY` in `.secrets.production` to an independent 32-byte random key encoded as 64 hex characters. If you already use Codex, rename the existing encryption key to `ENCRYPTION_KEY` without changing its value. Generate a key only for a new setup:
 
    ```sh
-   test -f .secrets.production && ! grep -q '^CODEX_ENCRYPTION_KEY=' .secrets.production &&
-     openssl rand -hex 32 | awk '{print "\nCODEX_ENCRYPTION_KEY=" $0}' >> .secrets.production
+   test -f .secrets.production && ! grep -q '^ENCRYPTION_KEY=' .secrets.production &&
+     openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
    ```
 
 2. Select **模型供應商 → OpenAI Codex → 使用 ChatGPT 登入**. Open **前往 OpenAI 授權** and enter the displayed code only at `https://auth.openai.com/codex/device`. Complete authorization within four minutes. Never share the code or send it to Telegram. Device login must be enabled for your account or workspace.
@@ -123,7 +123,7 @@ Keep the Worker name `durable-object-starter`, the Durable Object class names an
 
    If you have `just` installed, you can run `just deploy` instead of `npm run deploy`.
 
-   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `CODEX_ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
+   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
 
 4. Register the webhook **only for a new bot or a changed webhook secret**. Use the HTTPS URL Wrangler printed:
 

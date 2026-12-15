@@ -7,9 +7,9 @@ import { CodexAuth } from "./codex"
 export class ChatAccess extends DurableObject {
   #codex: CodexAuth
 
-  constructor(ctx: DurableObjectState, env: Env & { CODEX_ENCRYPTION_KEY?: string }) {
+  constructor(ctx: DurableObjectState, env: Env & { ENCRYPTION_KEY?: string }) {
     super(ctx, env)
-    this.#codex = new CodexAuth(ctx.storage, env.CODEX_ENCRYPTION_KEY)
+    this.#codex = new CodexAuth(ctx.storage, env.ENCRYPTION_KEY)
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0)",
     )
