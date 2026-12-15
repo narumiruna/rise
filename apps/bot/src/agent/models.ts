@@ -1,10 +1,12 @@
 import * as anthropic from "@earendil-works/pi-ai/api/anthropic-messages"
+import * as codex from "@earendil-works/pi-ai/api/openai-codex-responses"
 import * as completions from "@earendil-works/pi-ai/api/openai-completions"
 import * as openai from "@earendil-works/pi-ai/api/openai-responses"
 import { createModels, createProvider } from "@earendil-works/pi-ai/models"
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models"
 import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models"
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models"
 import type { AgentModel, AgentProvider } from "@narumitw/rise-contracts"
 
 type ModelEnv = Env & { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string }
@@ -22,6 +24,12 @@ export const defaultModel: AgentModel = {
 
 const providers = [
   { id: defaultModel.provider, name: "Cloudflare Workers AI", models: workersModels, secret: null },
+  {
+    id: "openai-codex",
+    name: "OpenAI Codex",
+    models: Object.values(OPENAI_CODEX_MODELS),
+    secret: null,
+  },
   { id: "openai", name: "OpenAI", models: Object.values(OPENAI_MODELS), secret: "OPENAI_API_KEY" },
   {
     id: "anthropic",
@@ -69,6 +77,26 @@ function workersAI(ai: Ai) {
 export function agentModels(env: ModelEnv) {
   const models = createModels()
   for (const { id, name, models: choices, secret } of providers) {
+    if (id === "openai-codex") {
+      models.setProvider(
+        createProvider({
+          id,
+          name,
+          models: choices,
+          auth: {
+            apiKey: {
+              name: "ChatGPT OAuth",
+              resolve: async () => {
+                const apiKey = await env.ACCESS.getByName("admin").codexAccessToken()
+                return apiKey ? { auth: { apiKey } } : undefined
+              },
+            },
+          },
+          api: codex,
+        }),
+      )
+      continue
+    }
     const apiKey = secret ? env[secret]?.trim() : "binding"
     if (!apiKey) continue
     models.setProvider(

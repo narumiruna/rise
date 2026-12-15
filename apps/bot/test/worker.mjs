@@ -1,12 +1,14 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, before, test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import { zstdDecompressSync } from "node:zlib"
 import { Miniflare } from "miniflare"
+import { authorize, checkCodex, login } from "./codex.mjs"
 
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const directory = await mkdtemp(join(tmpdir(), "rise-test-"))
@@ -22,9 +24,13 @@ function manifest(contents) {
   return { mainModule: "index.js", modules: { "index.js": { type: "esm", contents } } }
 }
 
-// The real Pi provider parses this stream. Only the two external services are simulated.
+// Exercise Pi's real OAuth client and stream parsers against simulated services.
 async function outbound(request) {
-  const body = await request.json()
+  if (new URL(request.url).origin === "https://auth.openai.com") return authorize(request)
+  const body =
+    request.headers.get("content-encoding") === "zstd"
+      ? JSON.parse(zstdDecompressSync(await request.arrayBuffer()).toString("utf8"))
+      : await request.json()
   if (request.url === "https://api.telegram.org/botfixture/sendMessage") {
     if (rejectNextDelivery) {
       rejectNextDelivery = false
@@ -34,12 +40,19 @@ async function outbound(request) {
     return Response.json({ ok: true })
   }
   const { hostname, pathname } = new URL(request.url)
-  if (hostname === "api.openai.com" || hostname === "api.anthropic.com") {
+  if (
+    hostname === "api.openai.com" ||
+    hostname === "api.anthropic.com" ||
+    hostname === "chatgpt.com"
+  ) {
     external.push(body)
     const events = []
-    if (hostname === "api.openai.com") {
-      assert.equal(pathname, "/v1/responses")
-      assert.equal(request.headers.get("Authorization"), "Bearer mock-openai")
+    if (hostname !== "api.anthropic.com") {
+      if (hostname === "chatgpt.com") checkCodex(request)
+      else {
+        assert.equal(pathname, "/v1/responses")
+        assert.equal(request.headers.get("Authorization"), "Bearer mock-openai")
+      }
       const item = { id: "msg_1", type: "message", role: "assistant", content: [] }
       events.push(
         { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
@@ -473,4 +486,124 @@ test("external providers receive only their own credential and new context", asy
   await send(99, 56, "back")
   assert.equal((await delivered(99, 56)).text, "Pi says back")
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /private anthropic|private openai/)
+})
+
+const codex = { provider: "openai-codex", modelId: "gpt-6.3-astra" }
+const encryption = { CODEX_ENCRYPTION_KEY: { type: "text", value: "ab".repeat(32) } }
+
+async function connection(method = "GET", token = "test-admin") {
+  const response = await worker.dispatchFetch("https://rise.test/api/agent/codex", {
+    method,
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  assert.equal(response.headers.get("Cache-Control"), "no-store")
+  const body = await response.text()
+  assert.doesNotMatch(body, /mock-|private upstream|refresh_token|access_token|code_verifier/)
+  return { status: response.status, ...JSON.parse(body) }
+}
+
+async function untilState(state) {
+  for (let n = 0; n < 120; n++) {
+    const status = await connection()
+    if (status.state === state) return status
+    if (status.state === "failed") assert.fail("Codex login failed")
+    await wait(30)
+  }
+  assert.fail(`Did not reach ${state}`)
+}
+
+test("Codex requires admin auth, a key and a completed login; cancellation and upstream errors stay private", async () => {
+  for (const method of ["GET", "POST", "DELETE"])
+    assert.equal((await connection(method, "test-webhook")).status, 401)
+  assert.equal((await connection("POST")).state, "unavailable")
+  assert.equal((await modelSettings(codex)).status, 409)
+  await worker.dispose()
+  await start(encryption)
+  await connection("POST")
+  const pending = await untilState("pending")
+  assert.equal(pending.code, "ABCD-1234")
+  assert.equal((await connection("POST")).state, "pending")
+  assert.equal((await modelSettings(codex)).status, 409)
+  assert.equal((await connection("DELETE")).state, "disconnected")
+  assert.equal(login.attempts, 1)
+  login.fail = true
+  await connection("POST")
+  await untilState("failed")
+  login.fail = false
+})
+
+test("Codex authorizes only after approval, shares refresh across chats, survives restart and disconnects", async () => {
+  await worker.dispose()
+  await start(encryption)
+  await connection("POST")
+  await untilState("pending")
+  login.approved = true
+  await untilState("connected")
+  const settings = await modelSettings()
+  assert.equal((await settings.json()).current.provider, gemma.provider)
+  const saved = await modelSettings(codex)
+  assert.equal(saved.status, 200)
+  assert.doesNotMatch(await saved.text(), /mock-|ABCD-1234/)
+  for (const id of [101, 102]) await admin(id, "approve")
+  await Promise.all([101, 102].map((id) => send(id, 71, "hello")))
+  for (const id of [101, 102]) assert.equal((await delivered(id, 71)).text, "OpenAI reply")
+  assert.equal(login.refreshes, 1)
+  await worker.dispose()
+  const state = join(directory, "state")
+  let stored = false
+  for (const entry of await readdir(state, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    const file = await readFile(join(entry.parentPath, entry.name))
+    if (file.includes("codex-credential")) stored = true
+    for (const marker of ["mock-access.", "mock-refresh-", "mock-device-id", "ABCD-1234"])
+      assert.ok(!file.includes(marker))
+  }
+  assert.ok(stored)
+  await start(encryption)
+  assert.equal((await connection()).state, "connected")
+  await send(101, 72, "still connected")
+  assert.equal((await delivered(101, 72)).text, "OpenAI reply")
+  assert.equal(login.refreshes, 1)
+  assert.equal((await connection("DELETE")).state, "disconnected")
+  assert.equal((await modelSettings(codex)).status, 409)
+  await send(101, 73, "signed out")
+  assert.equal((await delivered(101, 73)).text, "目前無法取得回覆，請稍後再試。")
+  assert.equal(login.requests, 3)
+  await modelSettings(gemma)
+})
+
+test("Codex keeps the grant through an outage, handles invalid grants and ignores late refreshes after logout", async () => {
+  await worker.dispose()
+  await start(encryption)
+  await admin(103, "approve")
+  login.approved = true
+  await connection("POST")
+  await untilState("connected")
+  assert.equal((await modelSettings(codex)).status, 200)
+  login.refreshError = 503
+  await send(103, 74, "during outage")
+  assert.equal((await delivered(103, 74)).text, "目前無法取得回覆，請稍後再試。")
+  assert.equal((await connection()).state, "connected")
+  login.refreshError = 400
+  await send(103, 75, "after revocation")
+  assert.equal((await delivered(103, 75)).text, "目前無法取得回覆，請稍後再試。")
+  await untilState("failed")
+  login.refreshError = 0
+  await connection("POST")
+  await untilState("connected")
+  login.hold = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+  await send(103, 76, "during logout")
+  try {
+    await Promise.race([
+      login.hold.started.promise,
+      wait(5000, null, { ref: false }).then(() => assert.fail("No refresh request")),
+    ])
+    await connection("DELETE")
+  } finally {
+    login.hold.resume.resolve()
+  }
+  assert.equal((await delivered(103, 76)).text, "目前無法取得回覆，請稍後再試。")
+  assert.equal((await connection()).state, "disconnected")
+  login.hold = undefined
+  await modelSettings(gemma)
 })

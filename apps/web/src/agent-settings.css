@@ -16,6 +16,25 @@
   outline: 2px solid var(--teal-11);
   outline-offset: 2px;
 }
-.agent-settings #agent-note {
+.agent-settings #agent-note,
+.codex-login {
   overflow-wrap: anywhere;
+}
+.codex-login {
+  display: grid;
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+  padding-block-start: 1rem;
+  border-block-start: 1px solid var(--surface-line);
+}
+.codex-login .device-code {
+  display: inline-block;
+  margin-block: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  letter-spacing: 0.12em;
+  user-select: all;
+}
+.codex-login a.rt-Button {
+  background: var(--forest);
+  white-space: normal;
 }

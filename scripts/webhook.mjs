@@ -2,8 +2,7 @@ import { readFile } from "node:fs/promises"
 import { parseEnv } from "node:util"
 
 // Do not pick up a BOT_TOKEN exported for an existing polling bot.
-const { BOT_TOKEN } = parseEnv(await readFile(".env", "utf8"))
-const { WEBHOOK_SECRET } = parseEnv(await readFile(".dev.vars.production", "utf8"))
+const { BOT_TOKEN, WEBHOOK_SECRET } = parseEnv(await readFile(".secrets.production", "utf8"))
 const origin = process.argv[2]
 if (!/^https:\/\/durable-object-starter\.[a-z0-9-]+\.workers\.dev\/?$/.test(origin)) {
   throw new Error("Pass the HTTPS workers.dev URL from wrangler deploy.")

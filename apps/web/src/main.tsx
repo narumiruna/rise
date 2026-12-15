@@ -1,6 +1,6 @@
-import type { AgentModel, AgentSettings, Change, Chat } from "@narumitw/rise-contracts"
+import type { AgentSettings, Chat, CodexStatus } from "@narumitw/rise-contracts"
 import { Heading, Text, Theme } from "@radix-ui/themes"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import "@radix-ui/themes/styles.css"
 import "./garden.css"
@@ -12,11 +12,10 @@ import "./styles.css"
 
 type Session = { token: string; chats: Chat[]; agent: AgentSettings }
 
-async function request<T>(token: string, path: string, change?: Change | AgentModel): Promise<T> {
+async function request<T>(token: string, path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
-    method: !change ? "GET" : "provider" in change ? "PUT" : "POST",
+    ...options,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: change && JSON.stringify(change),
     redirect: "error",
   })
   if (!response.ok) throw response
@@ -31,6 +30,37 @@ function App() {
   const [error, setError] = useState("")
   const [status, setStatus] = useState("")
 
+  useEffect(() => {
+    if (!session || busy) return
+    const { token, agent } = session
+    if (agent.codex.state !== "pending" && agent.codex.state !== "starting") return
+    const controller = new AbortController()
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          const codex = await request<CodexStatus>(token, "/api/agent/codex", {
+            signal: controller.signal,
+          })
+          if (!controller.signal.aborted) setSession({ ...session, agent: { ...agent, codex } })
+        } catch (err) {
+          if (controller.signal.aborted) return
+          if (err instanceof Response && err.status === 401) {
+            setSession(undefined)
+            setError("管理金鑰無效，請重新登入。")
+          } else {
+            setNoticePage(page)
+            setError("無法取得授權狀態，請重新整理後再試。")
+          }
+        }
+      },
+      agent.codex.state === "starting" ? 600 : 2500,
+    )
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [session, busy, page])
+
   async function run(action: () => Promise<void>) {
     setBusy(true)
     setNoticePage(page)
@@ -44,7 +74,7 @@ function App() {
         setSession(undefined)
         setError("管理金鑰無效，請重新登入。")
       } else if (err instanceof Response && err.status === 409) {
-        setError("供應商尚未設定 API 金鑰，請設定後重新登入。")
+        setError("供應商尚未完成授權。請重新整理後確認連線狀態。")
       } else {
         setError("無法完成操作，請重新整理後再試。")
       }
@@ -99,9 +129,20 @@ function App() {
           <AgentSettingsForm
             settings={session.agent}
             busy={busy}
+            onCodex={(method) =>
+              run(async () => {
+                const codex = await request<CodexStatus>(session.token, "/api/agent/codex", {
+                  method,
+                })
+                setSession({ ...session, agent: { ...session.agent, codex } })
+              })
+            }
             onSave={(model) =>
               run(async () => {
-                const agent = await request<AgentSettings>(session.token, "/api/agent", model)
+                const agent = await request<AgentSettings>(session.token, "/api/agent", {
+                  method: "PUT",
+                  body: JSON.stringify(model),
+                })
                 setSession({ ...session, agent })
                 setStatus("已儲存 Pi Agent 設定。")
               })
@@ -114,7 +155,10 @@ function App() {
             chats={session.chats}
             onChange={(change) =>
               run(async () => {
-                const chats = await request<Chat[]>(session.token, "/api/chats", change)
+                const chats = await request<Chat[]>(session.token, "/api/chats", {
+                  method: "POST",
+                  body: JSON.stringify(change),
+                })
                 setSession({ ...session, chats })
                 setStatus(`已更新聊天室 ${change.id} 的權限。`)
               })

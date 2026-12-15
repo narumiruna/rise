@@ -11,7 +11,7 @@ export async function openAgent(storage: DurableObjectStorage, env: Env) {
       models: agentModels(env),
       registry: createRegistry(),
       settings: {
-        stream: { timeoutMs: 45000 },
+        stream: { timeoutMs: 45000, transport: "sse" },
         retry: { enabled: true, maxRetries: 1, baseDelayMs: 500 },
       },
     },

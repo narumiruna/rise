@@ -17,6 +17,9 @@ flowchart LR
     Session -->|Alarm| Pi[Pi Durable]
     Pi <-->|AI binding| AI[Workers AI]
     Pi <-->|Optional API key| External[OpenAI or Anthropic]
+    Access <-->|Device login and refresh| Auth[OpenAI OAuth]
+    Pi -->|Request access token| Access
+    Pi <-->|ChatGPT OAuth| Codex[OpenAI Codex]
     Session -->|sendMessage| Telegram
 ```
 
@@ -41,14 +44,32 @@ Under **Pi Agent**, choose a **Provider** and **Model**, then select **儲存設
 | Provider              | Models                                | Required credential   |
 | --------------------- | ------------------------------------- | --------------------- |
 | Cloudflare Workers AI | Gemma 4 26B A4B IT, GLM-4.7-Flash     | Existing `AI` binding |
+| OpenAI Codex          | Chat models in Pi's Codex catalog     | ChatGPT device login  |
 | OpenAI                | Chat models in Pi's OpenAI catalog    | `OPENAI_API_KEY`      |
 | Anthropic             | Chat models in Pi's Anthropic catalog | `ANTHROPIC_API_KEY`   |
 
-For an external provider, add the corresponding **Secret** in the Cloudflare dashboard under **Workers & Pages → durable-object-starter → Settings → Variables and Secrets**. Deploy the secret and sign in again. Do not put provider keys in the web app. The menu lists Pi's supported models, not your account's entitlements. The provider can charge for requests.
+For OpenAI and Anthropic API keys, add the corresponding **Secret** in the Cloudflare dashboard under **Workers & Pages → durable-object-starter → Settings → Variables and Secrets**. Deploy the secret and sign in again. Do not put provider keys in the web app. The menu lists Pi's supported models, not your account's entitlements. The provider can charge for requests.
 
 Changing models under the same provider keeps the conversation. When a chat first uses a different provider, Pi starts a new context so it does not send the previous transcript to that provider. This does not delete stored history or reset the message counter.
 
 The admin page uses `GET /api/agent` for the selected model and provider catalog. `PUT /api/agent` accepts a selection such as `{"provider":"cloudflare-workers-ai","modelId":"@cf/zai-org/glm-4.7-flash"}`. Both require the admin bearer token. Invalid combinations return HTTP 400. Missing provider credentials return HTTP 409. The API never returns credential values.
+
+### Connect OpenAI Codex with ChatGPT
+
+1. Set `CODEX_ENCRYPTION_KEY` to an independent 32-byte random key encoded as 64 hex characters. To use the deploy script, run this once with the existing private `.secrets.production` file, then deploy as described below. Skip this command if the Worker already has the key. Do not regenerate it on each deploy.
+
+   ```sh
+   test -f .secrets.production && ! grep -q '^CODEX_ENCRYPTION_KEY=' .secrets.production &&
+     openssl rand -hex 32 | awk '{print "\nCODEX_ENCRYPTION_KEY=" $0}' >> .secrets.production
+   ```
+
+2. Select **模型供應商 → OpenAI Codex → 使用 ChatGPT 登入**. Open **前往 OpenAI 授權** and enter the displayed code only at `https://auth.openai.com/codex/device`. Complete authorization within four minutes. Never share the code or send it to Telegram. Device login must be enabled for your account or workspace.
+3. Wait for **已連線**, choose a model, then select **儲存設定**. Connecting alone does not change the selected provider. All approved chats share the connected account's quota. Use this only when your account permissions and provider terms allow it.
+4. To remove the saved credentials, select **中斷連線**. This does not revoke access at OpenAI or change the selected model. If Codex is active, switch providers first to avoid interrupted replies. Reconnecting an active provider resumes use of the account.
+
+The admin Durable Object encrypts the access and refresh tokens with AES-GCM. It refreshes the access token on demand. Use the same key across deployments. If the key is lost or replaced, disconnect and sign in again. Without a valid key, Codex login is unavailable. Other providers do not need it.
+
+The admin-only `/api/agent/codex` endpoint accepts `POST` to start, `GET` to check status and `DELETE` to cancel or disconnect. A pending login includes a short-lived user code. Browser sign-out does not disconnect the bot. An interrupted Worker may require a new login attempt.
 
 ## Develop and test
 
@@ -82,13 +103,16 @@ The response contains `目前共 0 則訊息。` for a new chat. Change `update_
 
 Keep the Worker name `durable-object-starter`, the Durable Object class names and the bot identity unchanged when updating the existing deployment. This preserves the Worker URL, webhook and existing chat data. No tunnel is needed.
 
-1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. In the root `.env`, set `CLOUDFLARE_API_TOKEN` for Wrangler and `BOT_TOKEN` for the Telegram bot. For a new setup, create a dedicated bot with [BotFather](https://t.me/BotFather). Do not reuse a polling bot's token.
-2. Keep the existing `.dev.vars.production`. For a new deployment only, generate independent admin and webhook secrets:
+1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.secrets.production`.
+2. Keep Worker secrets in `.secrets.production` at the repository root. If upgrading, rename `.dev.vars.production` to `.secrets.production` and move only `BOT_TOKEN` from `.env` into it. Preserve the existing secret values.
+
+   For a new deployment only, create a dedicated bot with [BotFather](https://t.me/BotFather). Do not reuse a polling bot's token. Generate independent admin and webhook secrets:
 
    ```sh
-   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .dev.vars.production)
-   chmod 600 .env .dev.vars.production
+   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .secrets.production)
    ```
+
+   Add `BOT_TOKEN` to `.secrets.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .secrets.production` for both new and existing deployments.
 
 3. Check the deployment, then deploy:
 
@@ -97,7 +121,9 @@ Keep the Worker name `durable-object-starter`, the Durable Object class names an
    npm run deploy
    ```
 
-   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET` and `BOT_TOKEN` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file or commit either file.
+   If you have `just` installed, you can run `just deploy` instead of `npm run deploy`.
+
+   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `CODEX_ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
 
 4. Register the webhook **only for a new bot or a changed webhook secret**. Use the HTTPS URL Wrangler printed:
 
