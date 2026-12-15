@@ -121,6 +121,8 @@ Keep the Worker name `durable-object-starter`, the Durable Object class names an
    npm run deploy
    ```
 
+   If you have `just` installed, you can run `just deploy` instead of `npm run deploy`.
+
    The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `CODEX_ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
 
 4. Register the webhook **only for a new bot or a changed webhook secret**. Use the HTTPS URL Wrangler printed:
