@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" preserveAspectRatio="xMaxYMid slice"><defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" preserveAspectRatio="xMaxYMid slice">
+  <title>Sunrise over the hills</title>
+  <defs>
  <path id="pine" d="M0-100 -7-77 -4-79 -12-63 -8-65 -16-49 -10-52 -20-34 -13-37 -24-18 -16-21 -27-4 -3-9 -2 0 2 0 3-8 23-4 13-21 21-18 10-39 18-35 9-54 14-50 6-69 10-65 4-84 6-78Z"/>
  <linearGradient id="view0s" x2="0" y2="1"><stop stop-color="#e5f1e8"/><stop offset=".72" stop-color="#fff9e2"/></linearGradient>
  <linearGradient id="view0m" x2="0" y2="1"><stop stop-color="#9abd9d"/><stop offset="1" stop-color="#fff9e2"/></linearGradient>
@@ -10,7 +12,7 @@
  <path d="M0 151C83 147 100 101 176 125S280 174 345 162C462 143 465 100 528 111S591 112 606 91V240H0Z" fill="#64987b" opacity=".84"/>
  <path d="M0 179Q60 185 138 149C225 114 283 191 357 178S491 119 602 125V240H0Z" fill="#38745e" opacity=".64"/>
  <path d="M0 191C65 184 117 164 215 180S339 221 414 190C481 163 526 148 600 151V240H0Z" fill="#38745e"/>
- 
+
   <use href="#pine" transform="translate(416 193.0) scale(0.22)" fill="#38745e"/>
   <use href="#pine" transform="translate(427 193.9) scale(0.4)" fill="#38745e"/>
   <use href="#pine" transform="translate(438 193.8) scale(0.19)" fill="#38745e"/>
@@ -46,7 +48,7 @@
   <use href="#pine" transform="translate(159 186.4) scale(0.37)" fill="#38745e"/>
   <use href="#pine" transform="translate(170 187.5) scale(0.18)" fill="#38745e"/>
  <path d="M0 178C23 181 77 160 126 174S248 224 340 232C457 224 498 159 600 170V240H0Z" fill="#235b47"/>
- 
+
   <use href="#pine" transform="translate(455 220.0) scale(0.37)" fill="#235b47"/>
   <use href="#pine" transform="translate(466 220.7) scale(0.66)" fill="#235b47"/>
   <use href="#pine" transform="translate(477 220.4) scale(0.32)" fill="#235b47"/>

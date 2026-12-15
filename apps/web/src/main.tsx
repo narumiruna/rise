@@ -132,16 +132,16 @@ function App() {
 
   const active = page.id === "Model Providers"
   const notice = (
-        <div className={active ? "agent-notice" : undefined}>
-          {noticePage === page && error && (
-            <Text as="p" role="alert" color="red" highContrast>
-              {error}
-            </Text>
-          )}
-          <Text as="p" role="status" size="2" color="green" highContrast>
-            {noticePage === page && !error && (busy ? "處理中…" : status)}
-          </Text>
-        </div>
+    <div className={active ? "agent-notice" : undefined}>
+      {noticePage === page && error && (
+        <Text as="p" role="alert" color="red" highContrast>
+          {error}
+        </Text>
+      )}
+      <Text as="p" role="status" size="2" color="green" highContrast>
+        {noticePage === page && !error && (busy ? "處理中…" : status)}
+      </Text>
+    </div>
   )
   const post = <T,>(path: string, body: unknown) =>
     request<T>(session.token, path, { method: "POST", body: JSON.stringify(body) })
@@ -166,7 +166,7 @@ function App() {
         <div hidden={!active}>
           <AgentSettingsForm
             settings={session.agent}
-            notice={notice}
+            notice={active && notice}
             active={active}
             busy={busy}
             onProvider={(action, message) =>

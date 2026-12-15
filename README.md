@@ -36,11 +36,17 @@ Commands use Telegram's webhook response. For questions, the Worker acknowledges
 
 ## Select the provider and model
 
-Sign in to the admin page. Use **聊天管理** for chat access and **模型供應商** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
+Sign in to the admin page. Use **聊天管理** for chat access and **模型設定** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
 
-1. Search for a provider and connect it. **檢查本機設定** checks local configuration only. It does not refresh tokens, run a model or verify your account's permissions or quota.
-2. Open **供應商模型** to browse models or type a name or ID to filter them. Choose a result with a click or the arrow keys and Enter, then click **加入允許清單**. Adding a model does not switch the bot.
-3. Under **全域模型設定**, select **Bot 模型** and a supported **推理等級 (Thinking Level)**. Click **儲存模型設定** to apply the list, model and level together. All approved chats share the account and its costs.
+Select **Bot 模型**. The **推理等級** dropdown lists all levels the selected model supports. If the model supports only one level, Rise shows that level as a fixed setting. Select **儲存設定** to apply your changes to all chats. If you change providers, confirm with **切換並儲存**. The top of the page shows the saved model until the update succeeds.
+
+To change the available models:
+
+1. Open **供應商與可用模型**. For an existing provider, expand its row. Otherwise, select **新增供應商**, search by name or ID, and set up the connection under **連線設定**.
+2. Check models in the short list, or expand **搜尋模型**, type a name or ID, choose a result with the mouse or arrow keys and Enter, then select **加入允許清單**. To remove the selected model, first choose another **Bot 模型** on the main page.
+3. Select **完成** to return to the main page. Adding a model does not switch the bot. Select **儲存設定** to save the list, bot model and level together. **取消變更** discards these edits.
+
+Connection and custom provider changes take effect immediately. Closing the dialog does not undo them. **已設定** and **檢查本機設定** refer to local configuration. They do not verify account permissions or quota, refresh tokens or run a model. All approved chats share the account and its costs.
 
 The next accepted message uses the new settings. Queued messages keep their original model and thinking level. Rise does not reroute them if you revoke access, remove the model or change the credential or endpoint. Changing only the model or level keeps the conversation. Changing the provider, custom endpoint or account starts a new context without deleting history or resetting the message count.
 
@@ -78,7 +84,7 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 ### Custom OpenAI-compatible providers
 
 1. The deployment operator must approve public HTTPS origins in the optional Worker variable `CUSTOM_PROVIDER_ORIGINS`. For example, add `"vars": { "CUSTOM_PROVIDER_ORIGINS": "https://api.example.com,https://models.example.org" }` to `wrangler.jsonc` before deploying. Use only trusted public services whose DNS and paths you control or trust. Do not allow private gateways, shared proxies or untrusted subdomains. Leave the variable unset to disable custom connections.
-2. Select **新增自訂供應商**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
+2. In **供應商與可用模型**, select **新增供應商**, then **新增自訂供應商**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
 3. Enter up to 100 model IDs, one per line, or use **探索模型** to request `GET /models` relative to the saved URL. Discovery times out after five seconds and accepts at most 128 KiB and 100 entries. Select entries and save the provider. Generation uses streaming `POST /chat/completions`. Neither request follows redirects.
 4. Add the model to the allowed list and save the global settings. To remove a model or provider, first select a replacement if necessary and save the list without those models.
 

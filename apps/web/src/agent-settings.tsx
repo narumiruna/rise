@@ -21,6 +21,10 @@ export type ProviderActions = {
   onDiscover(provider: AgentProvider, receive: (modelIds: string[]) => void): void
 }
 
+function sameList(a: AgentModel[], b: AgentModel[]) {
+  return a.length === b.length && a.every((item, i) => sameModel(item, b[i]))
+}
+
 export function AgentSettingsForm({
   settings,
   active,
@@ -41,9 +45,9 @@ export function AgentSettingsForm({
   const dirty =
     !sameModel(policy.current, current) ||
     policy.thinkingLevel !== thinkingLevel ||
-    policy.allowed.length !== allowed.length ||
-    policy.allowed.some((item, i) => !sameModel(item, allowed[i]))
-  const pending = dirty || drafts.size > 0 || (!!editing && editing !== policy.allowed)
+    !sameList(policy.allowed, allowed)
+  const changedList = editing && !sameList(editing, policy.allowed)
+  const pending = dirty || drafts.size > 0 || changedList
   useEffect(() => {
     if (!pending) return
     const warn = (event: BeforeUnloadEvent) => event.preventDefault()
@@ -51,7 +55,9 @@ export function AgentSettingsForm({
     return () => window.removeEventListener("beforeunload", warn)
   }, [pending])
 
-  const connected = providers.filter((p) => p.source && !p.unavailable)
+  const connected = providers
+    .filter((p) => p.source && !p.unavailable)
+    .sort((a, b) => Number(b.id === current.provider) - Number(a.id === current.provider))
   const available = policy.allowed.filter((m) =>
     connected.some((p) => p.id === m.provider && p.models.some((model) => model.id === m.modelId)),
   )
@@ -75,20 +81,34 @@ export function AgentSettingsForm({
       >
         <Dialog.Trigger>
           <button type="button" className="manage-providers" disabled={actions.busy}>
-            <span className="layers-icon"><LayersIcon aria-hidden /></span>
+            <span className="layers-icon">
+              <LayersIcon aria-hidden />
+            </span>
             <span className="provider-counts">
               <strong>供應商與可用模型</strong>
-              <span>已設定 {connected.length} 個供應商 · {available.length} 個可用模型</span>
+              <span>
+                已設定 {connected.length} 個供應商 · {available.length} 個可用模型
+              </span>
               {login && login.state !== "failed" && <span>返回 {login.provider} 完成授權</span>}
               {drafts.size > 0 && <span>有尚未儲存的供應商草稿</span>}
             </span>
             <span className="provider-icons">
-              {connected.slice(0, 3).map((p) => <ProviderIcon key={p.id} id={p.id} />)}
+              {connected.slice(0, 3).map((p) => (
+                <ProviderIcon key={p.id} id={p.id} />
+              ))}
             </span>
             <ChevronRightIcon aria-hidden />
           </button>
         </Dialog.Trigger>
-        <Dialog.Content className="provider-manager" maxWidth="32rem" aria-busy={actions.busy}>
+        <Dialog.Content
+          className="provider-manager"
+          maxWidth="32rem"
+          aria-busy={actions.busy}
+          onEscapeKeyDown={(event) => {
+            if (document.querySelector('#catalog-model[aria-expanded="true"]'))
+              event.preventDefault()
+          }}
+        >
           <ProviderManager
             settings={settings}
             policy={{ ...policy, allowed: editing ?? policy.allowed }}
@@ -104,7 +124,7 @@ export function AgentSettingsForm({
             }}
             onListChange={setEditing}
             onDone={() => {
-              if (editing) setDraft({ ...policy, allowed: editing })
+              if (changedList) setDraft({ ...policy, allowed: editing })
               setEditing(undefined)
             }}
             {...actions}
