@@ -114,7 +114,7 @@ npm ci
 npm run ci
 ```
 
-`npm run ci` runs Biome, generates Worker types, builds the web app, checks both apps with TypeScript and runs `npm test`. The tests use the Wrangler bundle, Miniflare, SQLite and Pi. They simulate the model providers and Telegram and need no credentials. `npx wrangler deploy --dry-run` checks the bundle without deploying it.
+`npm run ci` runs Biome, generates Worker types, builds the web app, checks both apps with TypeScript and runs `npm test`. The tests use the Wrangler bundle, Miniflare, SQLite and Pi. They simulate the model providers, Telegram delivery and webhook registration. No credentials are needed. `npx wrangler deploy --dry-run` checks the bundle without deploying it.
 
 To try the admin UI and commands locally, use test values only:
 
@@ -148,24 +148,26 @@ Keep the Worker name `durable-object-starter`, the Durable Object class names an
 
    Add `BOT_TOKEN` to `.secrets.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .secrets.production` for both new and existing deployments.
 
-3. Check the deployment, then deploy:
+3. Check the deployment, then deploy the Worker and register the Telegram webhook:
 
    ```sh
    npm run deploy -- --dry-run
-   npm run deploy
+   just deploy
    ```
 
-   If you have `just` installed, you can run `just deploy` instead of `npm run deploy`.
+   Without `just`, use `npm run deploy -- --webhook`. After Wrangler succeeds, the script registers and verifies the webhook at `/telegram/<bot_username>` on the deployed `workers.dev` URL. It refuses to replace a different webhook. A dry run does not contact Telegram. To deploy only the Worker, run `npm run deploy`.
 
    The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
 
-4. Register the webhook **only for a new bot or a changed webhook secret**. Use the HTTPS URL Wrangler printed:
+4. If webhook registration fails, the Worker is already deployed. To retry without deploying again, use the HTTPS URL that Wrangler printed:
 
    ```sh
    npm run webhook -- https://durable-object-starter.your-subdomain.workers.dev
    ```
 
-   The script checks the bot identity and refuses to replace a different webhook. The Worker verifies Telegram's secret header at `/telegram/<bot_username>`.
+   With `just`, run `just webhook` if Wrangler printed `https://durable-object-starter.narumi-7be.workers.dev`. For any other deployment, pass its URL explicitly: `just webhook https://durable-object-starter.your-subdomain.workers.dev`.
+
+   Send `/id` in a private chat with the bot to check that it replies.
 
 ## Contribute
 
