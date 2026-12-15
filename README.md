@@ -78,17 +78,19 @@ If registration fails, see [Webhook Registration](#webhook-registration).
 
 ## Configuration
 
-Sign in to the admin page. Use **聊天管理** for chat access and **模型設定** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
+The admin interface uses Traditional Chinese. This guide uses English translations of its labels.
 
-Select **Bot 模型**. The **推理等級** dropdown lists all levels the selected model supports. If the model supports only one level, Rise shows that level as a fixed setting. Select **儲存設定** to apply your changes to all chats. If you change providers, confirm with **切換並儲存**. The top of the page shows the saved model until the update succeeds.
+Sign in to the admin page. Use **Chat Management** to manage chat access and **Model Settings** to configure Pi. On a phone, open the **Admin Menu** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
+
+Choose a model under **Bot Model**. The **Thinking Level** dropdown lists all levels the selected model supports. If the model supports only one level, Rise shows that level as a fixed setting. Select **Save Settings** to apply your changes to all chats. If you change providers, confirm with **Switch and Save**. The top of the page shows the saved model until the update succeeds.
 
 To change the available models:
 
-1. Open **供應商與可用模型**. For an existing provider, expand its row. Otherwise, select **新增供應商**, search by name or ID, and set up the connection under **連線設定**.
-2. Check models in the short list, or expand **搜尋模型**, type a name or ID, choose a result with the mouse or arrow keys and Enter, then select **加入允許清單**. To remove the selected model, first choose another **Bot 模型** on the main page.
-3. Select **完成** to return to the main page. Adding a model does not switch the bot. Select **儲存設定** to save the list, bot model and level together. **取消變更** discards these edits.
+1. Open **Providers and Available Models**. For an existing provider, expand its row. Otherwise, select **Add Provider**, search by name or ID, and set up the connection under **Connection Settings**.
+2. Select models from the short list, or expand **Search Models** and enter a name or ID. Click a search result or use the arrow keys and Enter, then select **Add to Allowlist**. To remove the current model, first choose a different **Bot Model** on the main page.
+3. Select **Done** to return to the main page. Adding a model does not switch the bot. Select **Save Settings** to save the list, bot model and level together. Select **Discard Changes** to undo these edits.
 
-Connection and custom provider changes take effect immediately. Closing the dialog does not undo them. **已設定** and **檢查本機設定** refer to local configuration. They do not verify account permissions or quota, refresh tokens or run a model. All approved chats share the account and its costs.
+Connection and custom provider changes take effect immediately. Closing the dialog does not undo them. The **Configured** status and the **Check Local Settings** action refer only to local configuration. They do not verify account permissions or quota, refresh tokens or run a model. All approved chats share the account and its costs.
 
 The next accepted message uses the new settings. Queued messages keep their original model and thinking level. Rise does not reroute them if you revoke access, remove the model or change the credential or endpoint. Changing only the model or level keeps the conversation. Changing the provider, custom endpoint or account starts a new context without deleting history or resetting the message count.
 
@@ -101,10 +103,10 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
   openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
 ```
 
-- **API key:** Enter it in the provider's key field and select **儲存金鑰**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
-- **Device login:** Select **使用裝置碼登入（OAuth）**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
-- **Unreadable credential:** If **檢查本機設定** reports **憑證無法讀取**, ask the deployment operator to restore the original `ENCRYPTION_KEY` first. Check again after deployment. If recovery is impossible, select **中斷連線** and confirm. This permanently removes only that provider's saved credential. Set up the connection again.
-- **Disconnect:** Switch the bot first to avoid interrupted replies. **中斷連線** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
+- **API key:** Enter it in the provider's key field and select **Save Key**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
+- **Device login:** Select **Sign In with a Device Code (OAuth)**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
+- **Unreadable credential:** If **Check Local Settings** reports **Unreadable Credential**, ask the deployment operator to restore the original `ENCRYPTION_KEY` first. Check again after deployment. If recovery is impossible, select **Disconnect** and confirm. This permanently removes only that provider's saved credential. Set up the connection again.
+- **Disconnect:** Switch the bot first to avoid interrupted replies. **Disconnect** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
 
 ## Privacy
 
@@ -166,8 +168,8 @@ Rise reads Pi's chat catalog at startup. This table covers Pi AI 1.10.0. The tes
 ### Custom OpenAI-Compatible Providers
 
 1. The deployment operator must approve public HTTPS origins in the optional Worker variable `CUSTOM_PROVIDER_ORIGINS`. For example, add `"vars": { "CUSTOM_PROVIDER_ORIGINS": "https://api.example.com,https://models.example.org" }` to `wrangler.jsonc` before deploying. Use only trusted public services whose DNS and paths you control or trust. Do not allow private gateways, shared proxies or untrusted subdomains. Leave the variable unset to disable custom connections.
-2. In **供應商與可用模型**, select **新增供應商**, then **新增自訂供應商**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
-3. Enter up to 100 model IDs, one per line, or use **探索模型** to request `GET /models` relative to the saved URL. Discovery times out after five seconds and accepts at most 128 KiB and 100 entries. Select entries and save the provider. Generation uses streaming `POST /chat/completions`. Neither request follows redirects.
+2. In **Providers and Available Models**, select **Add Provider**, then **Add Custom Provider**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
+3. Enter up to 100 model IDs, one per line, or use **Discover Models** to request `GET /models` relative to the saved URL. Discovery times out after five seconds and accepts at most 128 KiB and 100 entries. Select entries and save the provider. Generation uses streaming `POST /chat/completions`. Neither request follows redirects.
 4. Add the model to the allowed list and save the global settings. To remove a model or provider, first select a replacement if necessary and save the list without those models.
 
 ### Admin API
@@ -214,7 +216,7 @@ curl -sS http://127.0.0.1:8787/telegram/RiseBot \
   -d '{"update_id":1,"message":{"message_id":1,"from":{"id":123,"is_bot":false},"chat":{"id":123,"type":"private"},"text":"/stats"}}'
 ```
 
-The response contains `目前共 0 則訊息。` for a new chat. Change `update_id` and `message_id` for each new update. This example omits `BOT_TOKEN` so it cannot send messages to Telegram. Use `npm test` for local AI conversations. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
+For a new chat, the response reports a message count of `0` in Traditional Chinese. Change `update_id` and `message_id` for each new update. This example omits `BOT_TOKEN` so it cannot send messages to Telegram. Use `npm test` for local AI conversations. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
 
 ### Git Hooks
 
