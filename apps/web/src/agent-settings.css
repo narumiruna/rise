@@ -1,40 +1,246 @@
+.agent-settings,
+.agent-notice {
+  max-inline-size: 66rem;
+  overflow-wrap: anywhere;
+}
+.agent-notice {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background: var(--surface-main);
+}
+.agent-notice p:not(:empty) {
+  padding: 0.625rem 1rem;
+  border-inline-start: 3px solid currentColor;
+  background: var(--garden-soft);
+  margin-block-end: 0.75rem;
+}
+.agent-notice [role="alert"]:not(:empty) {
+  background: var(--red-3);
+}
+.agent-settings {
+  display: grid;
+  gap: 1rem;
+  container-type: inline-size;
+}
+.agent-settings :is(h2, h3, button, input, select, textarea, a) {
+  scroll-margin-block-start: 6rem;
+}
+.agent-settings :is(h2, h3, button, select, a):focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 2px;
+}
+.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot) {
+  box-shadow: inset 0 0 0 1px var(--gray-10);
+}
+.agent-settings :is(.rt-TextFieldInput, .rt-TextAreaInput) {
+  font-size: 1rem;
+}
+.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot, select) {
+  margin-block-start: 0.375rem;
+}
+.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot):has(:user-invalid, [aria-invalid="true"]) {
+  box-shadow: inset 0 0 0 1px var(--red-10);
+}
 .agent-settings label {
-  flex: 1 1 16rem;
+  display: block;
+  flex: 1 1 14rem;
   min-inline-size: 0;
+  font-size: 0.9375rem;
+  font-weight: 500;
 }
 .agent-settings select {
   display: block;
   inline-size: 100%;
-  padding-inline: 0.5rem;
-  margin-block-start: 0.25rem;
+  padding-inline: 0.625rem;
+  text-overflow: ellipsis;
   border: 1px solid var(--gray-10);
-  background: var(--color-panel-solid);
+  background: white;
   color: var(--ink);
   font: inherit;
+  font-weight: 400;
 }
-.agent-settings select:focus-visible {
-  outline: 2px solid var(--teal-11);
-  outline-offset: 2px;
+.agent-settings select:disabled {
+  color: var(--ink-muted);
+  background: var(--gray-2);
 }
-.agent-settings #agent-note,
-.codex-login {
+.agent-settings .rt-Button,
+.provider-confirm .rt-Button {
+  block-size: auto;
+  min-block-size: 3rem;
+  max-inline-size: 100%;
+  white-space: normal;
+  padding-block: 0.375rem;
+}
+.agent-settings .rt-Button:where(:enabled),
+.provider-results button:where(:enabled) {
+  cursor: pointer;
+}
+.agent-settings .rt-Badge {
+  white-space: nowrap;
+}
+.agent-settings :is(.rt-Code, .rt-Button) {
   overflow-wrap: anywhere;
 }
-.codex-login {
-  display: grid;
+.agent-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--garden-soft);
+  color: var(--forest-dark);
+  padding: 1rem;
+}
+.agent-summary > div {
+  flex: 1 1 16rem;
+}
+.provider-browser {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-block-start: 1.25rem;
+}
+.provider-results,
+.allowed-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.provider-results {
+  margin-block-start: 0.5rem;
+  overflow-y: auto;
+  max-block-size: 9.5rem;
+  padding: 0.25rem;
+  scroll-padding-block: 0.25rem;
+}
+.provider-results button,
+.allowed-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem;
+  min-block-size: 3rem;
+}
+.provider-results button {
+  background: transparent;
+  color: var(--ink);
+  inline-size: 100%;
+  border: 0;
+  border-radius: 0.5rem;
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: start;
+}
+.provider-results button > span:first-child,
+.allowed-list li > div {
+  flex: 1 1 8rem;
+}
+.provider-results button:hover {
+  background: var(--gray-3);
+}
+.provider-results [aria-current] {
+  background: var(--garden-soft);
+  color: var(--forest-dark);
+  font-weight: 600;
+  box-shadow: inset 3px 0 var(--forest);
+}
+.skip-directory:not(:focus) {
+  position: absolute;
+  clip-path: inset(50%);
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+}
+.provider-detail {
+  border-block-start: 1px solid var(--surface-line);
+  padding-block-start: 1rem;
+  min-inline-size: 0;
+}
+.agent-group,
+.custom-fields,
+.policy-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+.agent-group {
   margin-block-start: 1rem;
   padding-block-start: 1rem;
   border-block-start: 1px solid var(--surface-line);
 }
-.codex-login .device-code {
+.agent-group > .rt-Button,
+.custom-fields > .rt-Button {
+  justify-self: start;
+}
+.agent-group p:empty {
+  position: absolute;
+}
+.allowed-list {
+  max-block-size: 22rem;
+  overflow-y: auto;
+}
+.allowed-list li {
+  border-block-end: 1px solid var(--surface-line);
+}
+.allowed-list li:last-child {
+  border-block-end: 0;
+}
+.agent-settings .endpoint-warning {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-block-size: 3rem;
+  color: var(--orange-12);
+  background: var(--orange-3);
+  padding: 0.625rem;
+}
+.endpoint-warning input {
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  accent-color: var(--forest);
+  flex: none;
+}
+.device-login {
+  padding: 1rem;
+  background: var(--garden-soft);
+  border-radius: 0.75rem;
+}
+.device-code {
   display: inline-block;
   margin-block: 0.5rem;
   padding: 0.5rem 0.75rem;
   letter-spacing: 0.12em;
   user-select: all;
 }
-.codex-login a.rt-Button {
-  background: var(--forest);
-  white-space: normal;
+.provider-confirm {
+  overflow-wrap: anywhere;
+}
+@container (width >= 42rem) {
+  .provider-browser {
+    grid-template-columns: 31% minmax(0, 1fr);
+  }
+  .provider-detail {
+    border-block-start: 0;
+    padding-block-start: 0;
+    padding-inline-start: 1.25rem;
+    border-inline-start: 1px solid var(--surface-line);
+  }
+  .provider-results {
+    max-block-size: 22rem;
+  }
+  .policy-fields {
+    grid-template-columns: minmax(0, 2fr) minmax(15rem, 1fr);
+  }
+}
+@media (width <= 48rem) {
+  .agent-notice {
+    inset-block-start: 3.8125rem;
+  }
+  .agent-settings :is(h2, h3, button, input, select, textarea, a) {
+    scroll-margin-block-start: 10rem;
+  }
 }

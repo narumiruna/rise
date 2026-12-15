@@ -16,10 +16,9 @@ flowchart LR
     Worker -->|Queue approved text| Session[ChatSession: one per chat ID]
     Session -->|Alarm| Pi[Pi Durable]
     Pi <-->|AI binding| AI[Workers AI]
-    Pi <-->|Optional API key| External[OpenAI or Anthropic]
-    Access <-->|Device login and refresh| Auth[OpenAI OAuth]
-    Pi -->|Request access token| Access
-    Pi <-->|ChatGPT OAuth| Codex[OpenAI Codex]
+    Pi <-->|Chat requests| External[Pi providers or approved custom endpoints]
+    Access <-->|Device login and refresh| Auth[OAuth providers]
+    Pi -->|Check policy and request credentials| Access
     Session -->|sendMessage| Telegram
 ```
 
@@ -39,37 +38,72 @@ Commands use Telegram's webhook response. For questions, the Worker acknowledges
 
 Sign in to the admin page. Use **聊天管理** for chat access and **模型供應商** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
 
-Under **Pi Agent**, choose a **Provider** and **Model**, then select **儲存設定**. The choice applies to all chats. The next accepted message uses the new settings without a redeploy. Queued messages and retries keep their original model.
+1. Search for a provider and connect it. **檢查本機設定** checks local configuration only. It does not refresh tokens, run a model or verify your account's permissions or quota.
+2. Select a chat model and click **加入允許清單**. Adding a model does not select it.
+3. Under **全域模型設定**, select **Bot 模型** and a supported **推理等級 (Thinking Level)**. Click **儲存模型設定** to apply the list, model and level together. All approved chats share the account and its costs.
 
-| Provider              | Models                                | Required credential   |
-| --------------------- | ------------------------------------- | --------------------- |
-| Cloudflare Workers AI | Gemma 4 26B A4B IT, GLM-4.7-Flash     | Existing `AI` binding |
-| OpenAI Codex          | Chat models in Pi's Codex catalog     | ChatGPT device login  |
-| OpenAI                | Chat models in Pi's OpenAI catalog    | `OPENAI_API_KEY`      |
-| Anthropic             | Chat models in Pi's Anthropic catalog | `ANTHROPIC_API_KEY`   |
+The next accepted message uses the new settings. Queued messages keep their original model and thinking level. Rise does not reroute them if you revoke access, remove the model or change the credential or endpoint. Changing only the model or level keeps the conversation. Changing the provider, custom endpoint or account starts a new context without deleting history or resetting the message count.
 
-For OpenAI and Anthropic API keys, add the corresponding **Secret** in the Cloudflare dashboard under **Workers & Pages → durable-object-starter → Settings → Variables and Secrets**. Deploy the secret and sign in again. Do not put provider keys in the web app. The menu lists Pi's supported models, not your account's entitlements. The provider can charge for requests.
+### Provider compatibility
 
-Changing models under the same provider keeps the conversation. When a chat first uses a different provider, Pi starts a new context so it does not send the previous transcript to that provider. This does not delete stored history or reset the message counter.
+Rise reads Pi's chat catalog at startup. This table covers Pi AI 1.10.0. The tests use simulated upstreams and exercise one chat model for each enabled API key provider. They do not confirm live service access or every model.
 
-The admin page uses `GET /api/agent` for the selected model and provider catalog. `PUT /api/agent` accepts a selection such as `{"provider":"cloudflare-workers-ai","modelId":"@cf/zai-org/glm-4.7-flash"}`. Both require the admin bearer token. Invalid combinations return HTTP 400. Missing provider credentials return HTTP 409. The API never returns credential values.
+| Pi provider                                                                                                                                                                                         | Connection in Rise                                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare Workers AI                                                                                                                                                                               | Native `AI` binding. Gemma 4 26B A4B IT (default) and GLM-4.7-Flash. No key.                                                            |
+| OpenAI, Anthropic                                                                                                                                                                                   | Admin API key or existing `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` Worker Secret. No local callback or manual authorization-code prompt. |
+| OpenAI Codex                                                                                                                                                                                        | ChatGPT device login.                                                                                                                   |
+| Kimi Coding, xAI                                                                                                                                                                                    | API key or device login.                                                                                                                |
+| Meta, OpenRouter                                                                                                                                                                                    | API key only. Pi's other flows enable account access or require a local callback.                                                       |
+| ant-ling, baseten, cerebras, deepseek, fireworks, groq, huggingface, minimax, minimax-cn, moonshotai, moonshotai-cn, nvidia, opencode, opencode-go, together, vercel-ai-gateway, zai, zai-coding-cn | API key.                                                                                                                                |
+| qwen-token-plan, qwen-token-plan-cn, qwen-token-plan-individual, qwen-token-plan-individual-cn, xiaomi, xiaomi-token-plan-ams, xiaomi-token-plan-cn, xiaomi-token-plan-sgp                          | API key for the corresponding plan and region.                                                                                          |
+| GitHub Copilot                                                                                                                                                                                      | Disabled. Pi's login can change model permissions on the account.                                                                       |
+| Amazon Bedrock, Azure, Cloudflare AI Gateway, Google Vertex                                                                                                                                         | Disabled. Require signing, deployment, account or project settings that Rise does not accept.                                           |
+| Google AI Ultra, Google, Mistral, Radius, Typesafe                                                                                                                                                  | Disabled. Respectively require an OAuth client, Google transport, Mistral transport, Pi Messages transport, or a chat catalog.          |
 
-### Connect OpenAI Codex with ChatGPT
+### Credentials and device login
 
-1. Set `ENCRYPTION_KEY` in `.secrets.production` to an independent 32-byte random key encoded as 64 hex characters. If you already use Codex, rename the existing encryption key to `ENCRYPTION_KEY` without changing its value. Generate a key only for a new setup:
+Workers AI and existing Worker Secrets work without `ENCRYPTION_KEY`. To save keys or OAuth grants, set it in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
 
-   ```sh
-   test -f .secrets.production && ! grep -q '^ENCRYPTION_KEY=' .secrets.production &&
-     openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
-   ```
+```sh
+test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.production &&
+  openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
+```
 
-2. Select **模型供應商 → OpenAI Codex → 使用 ChatGPT 登入**. Open **前往 OpenAI 授權** and enter the displayed code only at `https://auth.openai.com/codex/device`. Complete authorization within four minutes. Never share the code or send it to Telegram. Device login must be enabled for your account or workspace.
-3. Wait for **已連線**, choose a model, then select **儲存設定**. Connecting alone does not change the selected provider. All approved chats share the connected account's quota. Use this only when your account permissions and provider terms allow it.
-4. To remove the saved credentials, select **中斷連線**. This does not revoke access at OpenAI or change the selected model. If Codex is active, switch providers first to avoid interrupted replies. Reconnecting an active provider resumes use of the account.
+- **API key:** Enter it in the provider's key field and select **儲存金鑰**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
+- **Device login:** Select **使用裝置碼登入（OAuth）**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
+- **Disconnect:** Switch the bot first to avoid interrupted replies. **中斷連線** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
 
-The admin Durable Object encrypts the access and refresh tokens with AES-GCM. It refreshes the access token on demand. Use the same key across deployments. If the key is lost or replaced, disconnect and sign in again. Without a valid key, Codex login is unavailable. Other providers do not need it.
+### Custom OpenAI-compatible providers
 
-The admin-only `/api/agent/codex` endpoint accepts `POST` to start, `GET` to check status and `DELETE` to cancel or disconnect. A pending login includes a short-lived user code. Browser sign-out does not disconnect the bot. An interrupted Worker may require a new login attempt.
+1. The deployment operator must approve public HTTPS origins in the optional Worker variable `CUSTOM_PROVIDER_ORIGINS`. For example, add `"vars": { "CUSTOM_PROVIDER_ORIGINS": "https://api.example.com,https://models.example.org" }` to `wrangler.jsonc` before deploying. Use only trusted public services whose DNS and paths you control or trust. Do not allow private gateways, shared proxies or untrusted subdomains. Leave the variable unset to disable custom connections.
+2. Select **新增自訂供應商**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
+3. Enter up to 100 model IDs, one per line, or use **探索模型** to request `GET /models` relative to the saved URL. Discovery times out after five seconds and accepts at most 128 KiB and 100 entries. Select entries and save the provider. Generation uses streaming `POST /chat/completions`. Neither request follows redirects.
+4. Add the model to the allowed list and save the global settings. To remove a model or provider, first select a replacement if necessary and save the list without those models.
+
+### Admin API
+
+All routes require the admin bearer token and return `Cache-Control: no-store`. Invalid settings return 400, unauthorized requests 401, conflicts 409 and failed upstream discovery 502. Responses never include saved keys or tokens.
+
+- `GET /api/agent` returns the policy, catalog, local connection sources and current login. `PUT /api/agent` accepts the policy below. The old `{provider, modelId}` form selects only a connected, already allowed model.
+- `POST /api/agent/providers` accepts [ProviderAction](packages/contracts/src/index.ts). Use `GET /api/agent/login` to poll a login and its operation ID to cancel. The original `/api/agent/codex` route still supports POST, GET and DELETE.
+- `POST /api/agent/providers/check` accepts `{id}`. `POST /api/agent/providers/discover` and custom `setKey` actions require the saved `endpoint` as well as `id` to reject stale edits.
+
+```json
+{
+  "current": { "provider": "cloudflare-workers-ai", "modelId": "@cf/google/gemma-4-26b-a4b-it" },
+  "allowed": [{ "provider": "cloudflare-workers-ai", "modelId": "@cf/google/gemma-4-26b-a4b-it" }],
+  "thinkingLevel": "off"
+}
+```
+
+### Upgrade and recovery
+
+The first load preserves the old model as the initial allowed selection. A fresh installation allows only Gemma. Repair a missing model by selecting a connected replacement and removing the invalid entry. The first successful check or use converts the old Codex grant. A later disconnect takes precedence over old data.
+
+- **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
+- **Rollback:** Check that the older Worker understands the selected model, queued messages and latest credentials. Older versions cannot read converted grants or enforce the allowed list. If incompatible, pause affected chats and fix forward or have the owner reauthorize. Do not restore a stale grant or overwrite newer chat permissions by restoring the entire admin object.
+- **Account owner:** After confirming provider terms, permissions and cost approval, complete any MFA and verify the intended model in an isolated chat. Local checks do not establish billing, quota or production behavior.
 
 ## Develop and test
 

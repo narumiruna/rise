@@ -1,5 +1,5 @@
-import type { AgentModel, Change } from "@narumitw/rise-contracts"
-import { catalog } from "./agent/models"
+import type { AgentModel, AgentPolicy, Change, ProviderAction } from "@narumitw/rise-contracts"
+import { readJson } from "./admin/json"
 import { telegram, type Update } from "./telegram/bot"
 
 export { ChatAccess } from "./admin/access"
@@ -23,30 +23,44 @@ async function admin(request: Request, env: Env, path: string) {
     return json({ error: "Unauthorized" }, 401)
   }
   const access = env.ACCESS.getByName("admin")
-  if (path === "/api/agent/codex") {
-    if (request.method === "GET") return json(await access.codexStatus())
-    if (request.method === "POST") return json(await access.connectCodex())
-    if (request.method === "DELETE") return json(await access.disconnectCodex())
-    return json({ error: "Method not allowed" }, 405)
-  }
-  if (path === "/api/agent") {
-    const providers = catalog(env)
-    if (request.method === "GET")
-      return json({ current: await access.model(), providers, codex: await access.codexStatus() })
-    if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405)
-    const input = await request.json<AgentModel>().catch(() => null)
-    const provider = providers.find((item) => item.id === input?.provider)
-    if (!input || !provider?.models.some((model) => model.id === input.modelId)) {
-      return json({ error: "Invalid provider or model" }, 400)
+  if (path !== "/api/chats") {
+    const method = request.method
+    if (path === "/api/agent/codex" && ["GET", "POST", "DELETE"].includes(method))
+      return json(await access.codex(method))
+    if (path === "/api/agent/login" && method === "GET") return json(await access.login())
+    if (path === "/api/agent" && method === "GET") return json(await access.settings())
+    if (
+      (path === "/api/agent" && method === "PUT") ||
+      (path === "/api/agent/providers" && method === "POST")
+    ) {
+      const input = await readJson<AgentModel | AgentPolicy | ProviderAction>(request).catch(
+        () => null,
+      )
+      if (!input) return json({ error: "Invalid settings" }, 400)
+      const result = await access.update(input, path === "/api/agent")
+      return typeof result === "number"
+        ? json(
+            { error: result === 409 ? "Provider not ready or in use" : "Invalid settings" },
+            result,
+          )
+        : json(result)
     }
-    if (provider.missingSecret) return json({ error: "Provider not configured" }, 409)
-    const current = { provider: provider.id, modelId: input.modelId }
-    if (!(await access.setModel(current))) return json({ error: "Sign in to Codex first" }, 409)
-    return json({ current, providers, codex: await access.codexStatus() })
+    if (
+      method === "POST" &&
+      (path === "/api/agent/providers/check" || path === "/api/agent/providers/discover")
+    ) {
+      const input = await readJson<{ id: string; endpoint?: string }>(request).catch(() => null)
+      if (typeof input?.id !== "string") return json({ error: "Invalid provider" }, 400)
+      const result = await access.inspect(input.id, path.endsWith("/discover"), input.endpoint)
+      return typeof result === "number"
+        ? json({ error: "Discovery unavailable" }, result)
+        : json(result)
+    }
+    return json({ error: "Method not allowed" }, 405)
   }
   if (request.method === "GET") return json(await access.list())
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405)
-  const change = await request.json<Change>().catch(() => null)
+  const change = await readJson<Change>(request).catch(() => null)
   if (
     !change ||
     !Number.isSafeInteger(change.id) ||
@@ -61,7 +75,10 @@ async function admin(request: Request, env: Env, path: string) {
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname
-    if (path === "/api/chats" || path === "/api/agent" || path === "/api/agent/codex")
+    if (
+      path === "/api/chats" ||
+      /^\/api\/agent(?:\/(?:codex|login|providers(?:\/(?:check|discover))?))?$/.test(path)
+    )
       return admin(request, env, path)
     const username = /^\/telegram\/([a-zA-Z0-9_]{1,32})$/.exec(path)?.[1]
     if (!username) return new Response("Not found", { status: 404 })

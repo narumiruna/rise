@@ -8,7 +8,9 @@ import { setTimeout as wait } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { zstdDecompressSync } from "node:zlib"
 import { Miniflare } from "miniflare"
-import { authorize, checkCodex, login } from "./codex.mjs"
+import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
+import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
+import { providerOutbound, registerProviderTests } from "./providers.mjs"
 
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const directory = await mkdtemp(join(tmpdir(), "rise-test-"))
@@ -16,17 +18,45 @@ const config = JSON.parse(await readFile(join(root, "wrangler.jsonc"), "utf8"))
 const requests = []
 const deliveries = []
 const external = []
+const privateMarkers = [
+  "mock-access.",
+  "mock-refresh-",
+  "mock-device-id",
+  "mock-authorization",
+  "mock-verifier",
+  "mock-kimi-",
+  "mock-xai-",
+  "rotated-openai",
+  "private upstream",
+  "mock-openai",
+  "mock-anthropic",
+  "test-admin",
+  "test-webhook",
+  "private-studio-key",
+  "private-other-key",
+  "catalog-key-",
+  "ab".repeat(32),
+]
+const sensitive = (text) => privateMarkers.some((marker) => text.includes(marker))
+let leakedLog = false
 let worker
 let rejectNextDelivery = false
 let slowRequest
 
-function manifest(contents) {
-  return { mainModule: "index.js", modules: { "index.js": { type: "esm", contents } } }
+function manifest(contents, fixture) {
+  const modules = { "index.js": { type: "esm", contents } }
+  if (fixture) modules["legacy.js"] = { type: "esm", contents: fixture }
+  return { mainModule: fixture ? "legacy.js" : "index.js", modules }
 }
 
 // Exercise Pi's real OAuth client and stream parsers against simulated services.
 async function outbound(request) {
-  if (new URL(request.url).origin === "https://auth.openai.com") return authorize(request)
+  const extra = await providerOutbound(request, completion, responses)
+  if (extra) return extra
+  const { origin, hostname, pathname } = new URL(request.url)
+  if (origin === "https://auth.openai.com") return authorize(request)
+  if (origin === "https://auth.kimi.com") return authorizeKimi(request)
+  if (origin === "https://auth.x.ai") return authorizeXai(request)
   const body =
     request.headers.get("content-encoding") === "zstd"
       ? JSON.parse(zstdDecompressSync(await request.arrayBuffer()).toString("utf8"))
@@ -39,74 +69,31 @@ async function outbound(request) {
     deliveries.push(body)
     return Response.json({ ok: true })
   }
-  const { hostname, pathname } = new URL(request.url)
+  if (origin === "https://api.x.ai") {
+    assert.equal(request.headers.get("Authorization"), "Bearer mock-xai-refreshed")
+    return responses(body, false)
+  }
+  if (origin === "https://api.kimi.com") {
+    checkKimi(request, body)
+    external.push(body)
+    return completion("Kimi reply")
+  }
   if (
     hostname === "api.openai.com" ||
     hostname === "api.anthropic.com" ||
     hostname === "chatgpt.com"
   ) {
     external.push(body)
-    const events = []
-    if (hostname !== "api.anthropic.com") {
-      if (hostname === "chatgpt.com") checkCodex(request)
-      else {
-        assert.equal(pathname, "/v1/responses")
-        assert.equal(request.headers.get("Authorization"), "Bearer mock-openai")
-      }
-      const item = { id: "msg_1", type: "message", role: "assistant", content: [] }
-      events.push(
-        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
-        { type: "response.output_item.added", output_index: 0, item },
-        {
-          type: "response.output_text.delta",
-          output_index: 0,
-          content_index: 0,
-          delta: "OpenAI reply",
-        },
-        {
-          type: "response.output_item.done",
-          output_index: 0,
-          item: {
-            ...item,
-            content: [{ type: "output_text", text: "OpenAI reply", annotations: [] }],
-          },
-        },
-        {
-          type: "response.completed",
-          response: { id: "resp_1", status: "completed", model: body.model },
-        },
-      )
+    if (hostname === "chatgpt.com") checkCodex(request)
+    else if (hostname === "api.openai.com") {
+      assert.equal(pathname, "/v1/responses")
+      const key = JSON.stringify(body).includes("new secret") ? "rotated-openai" : "mock-openai"
+      assert.equal(request.headers.get("Authorization"), `Bearer ${key}`)
     } else {
       assert.equal(pathname, "/v1/messages")
       assert.equal(request.headers.get("x-api-key"), "mock-anthropic")
-      events.push(
-        {
-          type: "message_start",
-          message: {
-            id: "msg_a",
-            model: body.model,
-            role: "assistant",
-            content: [],
-            usage: { input_tokens: 10, output_tokens: 0 },
-          },
-        },
-        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-        {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text: "Anthropic reply" },
-        },
-        { type: "content_block_stop", index: 0 },
-        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-        { type: "message_stop" },
-      )
     }
-    return new Response(
-      events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
-      {
-        headers: { "Content-Type": "text/event-stream" },
-      },
-    )
+    return responses(body, hostname === "api.anthropic.com")
   }
   assert.equal(request.url, "https://inference.test/")
   requests.push(body)
@@ -116,12 +103,73 @@ async function outbound(request) {
     await slowRequest.resume.promise
   }
   if (last === "failure") return new Response("private failure details", { status: 400 })
+  return completion("Pi says ", last)
+}
+
+function responses(body, anthropic) {
+  const events = []
+  if (!anthropic) {
+    const item = { id: "msg_1", type: "message", role: "assistant", content: [] }
+    events.push(
+      { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+      { type: "response.output_item.added", output_index: 0, item },
+      {
+        type: "response.output_text.delta",
+        output_index: 0,
+        content_index: 0,
+        delta: "OpenAI reply",
+      },
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          ...item,
+          content: [{ type: "output_text", text: "OpenAI reply", annotations: [] }],
+        },
+      },
+      {
+        type: "response.completed",
+        response: { id: "resp_1", status: "completed", model: body.model },
+      },
+    )
+  } else {
+    events.push(
+      {
+        type: "message_start",
+        message: {
+          id: "msg_a",
+          model: body.model,
+          role: "assistant",
+          content: [],
+          usage: { input_tokens: 10, output_tokens: 0 },
+        },
+      },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text: "Anthropic reply" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
+      { type: "message_stop" },
+    )
+  }
+  return new Response(
+    events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
+    {
+      headers: { "Content-Type": "text/event-stream" },
+    },
+  )
+}
+
+function completion(first, last = "") {
   const chunk = (delta, finish_reason = null) => {
     const event = { choices: [{ index: 0, delta, finish_reason }] }
     return `data: ${JSON.stringify(event)}\n\n`
   }
   return new Response(
-    chunk({ role: "assistant", content: "Pi says " }) +
+    chunk({ role: "assistant", content: first }) +
       chunk({ content: last }) +
       chunk({}, "stop") +
       "data: [DONE]\n\n",
@@ -131,7 +179,10 @@ async function outbound(request) {
   )
 }
 
-async function start(secrets = {}) {
+async function start(secrets = {}, state = "state") {
+  const fixture = state.startsWith("legacy")
+    ? await readFile(new URL("./legacy.mjs", import.meta.url), "utf8")
+    : undefined
   const dev = { outboundService: { type: "fetcher", handler: outbound } }
   const compatibilityDate = config.compatibility_date
   const env = {
@@ -149,7 +200,12 @@ async function start(secrets = {}) {
     }
   }
   worker = new Miniflare({
-    resourcePersistencePath: join(directory, "state"),
+    cf: false,
+    resourcePersistencePath: join(directory, state),
+    handleStructuredLogs({ message, level }) {
+      if (sensitive(message) || /ABCD-1234|KIMI-1234|XAI-1234/.test(message)) leakedLog = true
+      else if (level === "error" || level === "warn") console.error(message)
+    },
     workers: [
       {
         dev,
@@ -159,7 +215,7 @@ async function start(secrets = {}) {
           compatibilityFlags: config.compatibility_flags,
           env,
           exports: config.exports,
-          manifest: manifest(await readFile(join(directory, "index.js"), "utf8")),
+          manifest: manifest(await readFile(join(directory, "index.js"), "utf8"), fixture),
         },
       },
       {
@@ -192,6 +248,11 @@ before(async () => {
 after(async () => {
   await worker?.dispose()
   await rm(directory, { recursive: true, force: true })
+  assert.ok(!leakedLog, "Worker logs contain private OAuth data")
+  assert.ok(
+    !sensitive(JSON.stringify({ requests, external, deliveries })),
+    "Private data in model or Telegram payloads",
+  )
 })
 
 async function admin(id, action, token = "test-admin") {
@@ -202,12 +263,31 @@ async function admin(id, action, token = "test-admin") {
   })
 }
 
-function modelSettings(model, token = "test-admin") {
+function agent(model, token = "test-admin") {
   return worker.dispatchFetch("https://rise.test/api/agent", {
     method: model ? "PUT" : "GET",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: model && JSON.stringify(model),
   })
+}
+
+// Allow a valid model first, then exercise the legacy selection route. Send
+// invalid, unconfigured or unauthenticated requests unchanged.
+async function modelSettings(model, token = "test-admin") {
+  if (model?.modelId && token === "test-admin") {
+    const { providers, current, allowed, thinkingLevel } = await (await agent()).json()
+    const provider = providers.find((item) => item.id === model.provider)
+    if (
+      provider?.source &&
+      provider.models.some((item) => item.id === model.modelId) &&
+      !allowed.some((item) => item.provider === model.provider && item.modelId === model.modelId)
+    ) {
+      const response = await agent({ current, allowed: [...allowed, model], thinkingLevel })
+      assert.equal(response.status, 200)
+      assert.deepEqual((await response.json()).current, current)
+    }
+  }
+  return agent(model, token)
 }
 
 async function send(id, update, text, extra = {}) {
@@ -393,6 +473,8 @@ test("agent settings require admin auth and a configured, matching provider and 
   assert.equal(response.headers.get("cache-control"), "no-store")
   const settings = await response.json()
   assert.deepEqual(settings.current, gemma)
+  assert.deepEqual(settings.allowed, [gemma])
+  assert.equal((await agent(glm)).status, 409)
   assert.equal(settings.providers.find((p) => p.id === "openai").missingSecret, "OPENAI_API_KEY")
   for (const invalid of [
     {},
@@ -491,6 +573,19 @@ test("external providers receive only their own credential and new context", asy
 const codex = { provider: "openai-codex", modelId: "gpt-6.3-astra" }
 const encryption = { ENCRYPTION_KEY: { type: "text", value: "ab".repeat(32) } }
 
+async function assertSealed(name, key) {
+  const state = join(directory, name)
+  let stored = false
+  for (const entry of await readdir(state, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    const file = await readFile(join(entry.parentPath, entry.name))
+    if (file.includes(key)) stored = true
+    for (const marker of [...privateMarkers, "ABCD-1234", "KIMI-1234", "XAI-1234"])
+      assert.ok(!file.includes(marker), "Plaintext OAuth data in persistent storage")
+  }
+  assert.ok(stored, `Missing persisted ${key}`)
+}
+
 async function connection(method = "GET", token = "test-admin") {
   const response = await worker.dispatchFetch("https://rise.test/api/agent/codex", {
     method,
@@ -522,6 +617,9 @@ test("Codex requires admin auth, a key and a completed login; cancellation and u
   await connection("POST")
   const pending = await untilState("pending")
   assert.equal(pending.code, "ABCD-1234")
+  const shared = await providerApi("login")
+  assert.equal(shared.provider, codex.provider)
+  assert.equal(shared.code, pending.code)
   assert.equal((await connection("POST")).state, "pending")
   assert.equal((await modelSettings(codex)).status, 409)
   assert.equal((await connection("DELETE")).state, "disconnected")
@@ -549,16 +647,7 @@ test("Codex authorizes only after approval, shares refresh across chats, survive
   for (const id of [101, 102]) assert.equal((await delivered(id, 71)).text, "OpenAI reply")
   assert.equal(login.refreshes, 1)
   await worker.dispose()
-  const state = join(directory, "state")
-  let stored = false
-  for (const entry of await readdir(state, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue
-    const file = await readFile(join(entry.parentPath, entry.name))
-    if (file.includes("codex-credential")) stored = true
-    for (const marker of ["mock-access.", "mock-refresh-", "mock-device-id", "ABCD-1234"])
-      assert.ok(!file.includes(marker))
-  }
-  assert.ok(stored)
+  await assertSealed("state", "provider:openai-codex-credential")
   await start(encryption)
   assert.equal((await connection()).state, "connected")
   await send(101, 72, "still connected")
@@ -606,4 +695,310 @@ test("Codex keeps the grant through an outage, handles invalid grants and ignore
   assert.equal((await connection()).state, "disconnected")
   login.hold = undefined
   await modelSettings(gemma)
+})
+
+async function providerApi(path, body, status = 200, token = "test-admin") {
+  const response = await worker.dispatchFetch(`https://rise.test/api/agent/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  })
+  assert.equal(response.status, status)
+  assert.equal(response.headers.get("Cache-Control"), "no-store")
+  const text = await response.text()
+  assert.ok(!sensitive(text), "Provider API leaked OAuth data")
+  return JSON.parse(text)
+}
+
+async function untilLogin(state) {
+  for (let n = 0; n < 120; n++) {
+    const value = await providerApi("login")
+    if ((value?.state ?? null) === state) return value
+    await wait(30)
+  }
+  assert.fail(`Did not reach login state ${state}`)
+}
+
+async function restart(state, secrets = encryption) {
+  await worker.dispose()
+  await start(secrets, state)
+}
+
+const kimiModel = { provider: "kimi-coding", modelId: "kimi-for-coding" }
+const kimiLogin = { action: "login", id: kimiModel.provider }
+
+test("Kimi device login binds cancel to the admin, provider and operation; abandoned codes expire", async () => {
+  await restart("kimi")
+  await providerApi("login", undefined, 401, "test-webhook")
+  await providerApi("providers", kimiLogin, 401, "test-webhook")
+  await providerApi("providers/check", { id: kimiModel.provider }, 401, "test-webhook")
+  assert.equal(kimi.attempts, 0)
+
+  await providerApi("providers", kimiLogin)
+  const pending = await untilLogin("pending")
+  assert.equal(pending.provider, kimiModel.provider)
+  assert.equal(pending.code, "KIMI-1234")
+  assert.equal(pending.url, "https://www.kimi.com/device?user_code=KIMI-1234")
+  assert.ok(pending.id && pending.expiresAt > Date.now())
+  const cancel = { action: "cancel", id: pending.provider, operationId: pending.id }
+  await providerApi("providers", cancel, 401, "test-webhook")
+  await providerApi("providers", { ...cancel, id: codex.provider }, 409)
+  await providerApi("providers", { ...cancel, operationId: "stale" }, 409)
+  await providerApi("providers", { action: "login", id: codex.provider }, 409)
+  assert.deepEqual(await providerApi("login"), pending)
+  assert.equal((await providerApi("providers", cancel)).login, null)
+  await providerApi("providers", cancel, 409)
+
+  kimi.expiresIn = 1
+  await providerApi("providers", kimiLogin)
+  const short = await untilLogin("pending")
+  assert.notEqual(short.id, pending.id)
+  await providerApi("providers", cancel, 409)
+  await untilLogin(null)
+  assert.ok(Date.now() >= short.expiresAt)
+  await providerApi("providers", { ...cancel, operationId: short.id }, 409)
+  kimi.expiresIn = 600
+
+  kimi.verification = "https://www.kimi.com.invalid/device"
+  await providerApi("providers", kimiLogin)
+  const failed = await untilLogin("failed")
+  assert.equal(failed.url, undefined)
+  assert.equal(failed.code, undefined)
+  kimi.verification = "https://www.kimi.com/device"
+  await providerApi("providers", kimiLogin)
+  const abandoned = await untilLogin("pending")
+  await restart("kimi")
+  assert.equal(await providerApi("login"), null)
+  await providerApi("providers", { ...cancel, operationId: abandoned.id }, 409)
+  assert.deepEqual(await providerApi("providers/check", { id: kimiModel.provider }), {
+    configured: false,
+  })
+})
+
+test("Kimi approval persists without selecting a model; Pi refreshes only for inference", async () => {
+  await restart("kimi")
+  const id = kimiModel.provider
+  const offset = kimi.refreshes
+  await providerApi("providers", kimiLogin)
+  await untilLogin("pending")
+  kimi.approved = true
+  await untilLogin(null)
+  const settings = await (await agent()).json()
+  assert.equal(settings.providers.find((p) => p.id === id).source, "oauth")
+  assert.deepEqual(settings.current, gemma)
+  assert.deepEqual(settings.allowed, [gemma])
+  assert.equal(settings.login, null)
+  assert.ok(!JSON.stringify(settings).includes("KIMI-1234"))
+  await worker.dispose()
+  await assertSealed("kimi", "provider:kimi-coding-credential")
+  await start(encryption, "kimi")
+  assert.deepEqual(await providerApi("providers/check", { id }), { configured: true })
+  assert.equal((await modelSettings(kimiModel)).status, 200)
+  assert.equal(kimi.refreshes, offset)
+  assert.equal(kimi.requests, 0)
+  await admin(104, "approve")
+  await send(104, 80, "ask Kimi")
+  assert.equal((await delivered(104, 80)).text, "Kimi reply")
+  assert.equal(kimi.refreshes, offset + 1)
+  await restart("kimi")
+  await send(104, 81, "ask again")
+  assert.equal((await delivered(104, 81)).text, "Kimi reply")
+  assert.equal(kimi.refreshes, offset + 1)
+  assert.equal(kimi.requests, 2)
+  await providerApi("providers", { action: "disconnect", id })
+  assert.deepEqual(await providerApi("providers/check", { id }), { configured: false })
+})
+
+let xaiRefreshes = 0
+async function authorizeXai(request) {
+  const form = new URLSearchParams(await request.text())
+  if (new URL(request.url).pathname === "/oauth2/device/code") {
+    return Response.json({
+      verification_uri: "https://auth.x.ai/device",
+      device_code: "mock-xai-device",
+      user_code: "XAI-1234",
+      interval: 1,
+      expires_in: 60,
+    })
+  }
+  assert.equal(new URL(request.url).pathname, "/oauth2/token")
+  if (form.get("grant_type") === "refresh_token") {
+    xaiRefreshes++
+    assert.equal(form.get("refresh_token"), "mock-xai-refresh")
+    return Response.json({ access_token: "mock-xai-refreshed", expires_in: 3600 })
+  }
+  assert.equal(form.get("device_code"), "mock-xai-device")
+  return Response.json({
+    access_token: "mock-xai-first",
+    refresh_token: "mock-xai-refresh",
+    expires_in: 5,
+  })
+}
+
+test("xAI device login supports cancellation, approval, restart and refresh without rotating the refresh token", async () => {
+  await restart("xai")
+  const id = "xai"
+  const login = { action: "login", id }
+  await providerApi("providers", login)
+  const pending = await untilLogin("pending")
+  assert.equal(pending.code, "XAI-1234")
+  await providerApi("providers", { action: "cancel", id, operationId: pending.id })
+  await providerApi("providers", login)
+  await untilLogin("pending")
+  await untilLogin(null)
+  await worker.dispose()
+  await assertSealed("xai", "provider:xai-credential")
+  await start(encryption, "xai")
+  assert.deepEqual(await providerApi("providers/check", { id }), { configured: true })
+  assert.equal(xaiRefreshes, 0)
+  assert.equal((await modelSettings({ provider: id, modelId: "grok-4.3" })).status, 200)
+  await admin(105, "approve")
+  await send(105, 82, "ask xai")
+  assert.equal((await delivered(105, 82)).text, "OpenAI reply")
+  assert.equal(xaiRefreshes, 1)
+  await providerApi("providers", { action: "disconnect", id })
+  assert.deepEqual(await providerApi("providers/check", { id }), { configured: false })
+})
+
+async function legacyAccess() {
+  return (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin")
+}
+
+async function grants() {
+  return JSON.parse(await (await legacyAccess()).grants())
+}
+
+const wrongKey = { ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } }
+
+test("upgrades the legacy queue, chat access, Pi history and encrypted Codex grant without replay", async () => {
+  const state = "legacy-upgrade"
+  const check = () => providerApi("providers/check", { id: codex.provider })
+  const refreshes = login.refreshes
+  const attempts = login.attempts
+  await restart(state)
+  await admin(201, "approve")
+  await send(201, 1, "before upgrade")
+  assert.equal((await delivered(201, 1)).text, "Pi says before upgrade")
+  const old = await legacyGrant(encryption.ENCRYPTION_KEY.value)
+  await (await legacyAccess()).seed(glm, old)
+  const chats = await worker.getDurableObjectNamespace("CHATS")
+  await chats.getByName("201").seed(glm)
+  assert.equal((await grants()).legacy, true)
+  await worker.dispose()
+  await assertSealed(state, "codex-credential")
+
+  await start(wrongKey, state)
+  const settings = await (await agent()).json()
+  assert.deepEqual(settings.current, glm)
+  assert.deepEqual(settings.allowed, [glm])
+  assert.deepEqual(await check(), { configured: false })
+  assert.equal((await grants()).legacy, true)
+  assert.equal((await grants()).source, null)
+  assert.deepEqual(await (await admin()).json(), [
+    { id: 201, paused: false },
+    { id: 202, paused: true },
+  ])
+  assert.equal(await send(202, 1, "/stats"), null)
+  assert.equal(await send(201, 3, "/stats"), "目前共 2 則訊息。")
+
+  await restart(state)
+  assert.deepEqual(await check(), { configured: true })
+  const converted = await grants()
+  assert.equal(converted.legacy, false)
+  assert.equal(converted.source, "oauth")
+  assert.equal(converted.iv.length, 12)
+  assert.notDeepEqual(converted.iv, [...old.iv])
+  // A valid ciphertext in the wrong provider slot must not authenticate.
+  await (await legacyAccess()).misbindGrant()
+  assert.deepEqual(await providerApi("providers/check", { id: kimiModel.provider }), {
+    configured: false,
+  })
+  assert.deepEqual(await check(), { configured: true })
+  assert.deepEqual(await grants(), converted)
+  assert.equal(login.refreshes, refreshes)
+  assert.deepEqual((await (await agent()).json()).current, glm)
+
+  // Wake the old job after changing the default. Repeated update IDs do not
+  // enqueue either the already answered turn or the pending one again.
+  const offset = requests.length
+  assert.equal((await modelSettings(gemma)).status, 200)
+  await send(201, 1, "before upgrade")
+  await send(201, 2, "legacy queue")
+  await send(201, 4, "after upgrade")
+  assert.equal((await delivered(201, 2)).text, "Pi says legacy queue")
+  assert.equal((await delivered(201, 4)).text, "Pi says after upgrade")
+  assert.deepEqual(
+    requests.slice(offset).map((r) => r.model),
+    [glm.modelId, gemma.modelId],
+  )
+  assert.deepEqual(
+    requests[offset].messages.filter((m) => m.role !== "system").map((m) => m.content),
+    ["before upgrade", "Pi says before upgrade", "legacy queue"],
+  )
+  assert.equal(await send(201, 5, "/stats"), "目前共 3 則訊息。")
+  assert.equal((await modelSettings(codex)).status, 200)
+  await admin(202, "resume")
+  await send(202, 2, "use migrated grant")
+  assert.equal((await delivered(202, 2)).text, "OpenAI reply")
+  assert.equal(login.refreshes, refreshes + 1)
+  const rotated = await grants()
+  assert.notDeepEqual(rotated.iv, converted.iv)
+
+  await restart(state, wrongKey)
+  assert.deepEqual(await check(), { configured: false })
+  assert.deepEqual(await grants(), rotated)
+  await restart(state)
+  assert.deepEqual(await check(), { configured: true })
+  assert.deepEqual((await (await agent()).json()).current, codex)
+  await send(202, 3, "restored key")
+  assert.equal((await delivered(202, 3)).text, "OpenAI reply")
+  assert.equal(login.refreshes, refreshes + 1)
+  assert.equal(login.attempts, attempts)
+  await providerApi("providers", { action: "disconnect", id: codex.provider })
+  assert.equal((await grants()).legacy, false)
+  // A stale legacy entry restored alongside the newer disconnect record
+  // cannot silently reauthorize an account.
+  await (await legacyAccess()).restoreLegacyGrant(old)
+  assert.equal((await grants()).legacy, true)
+  await restart(state)
+  assert.equal((await connection()).state, "disconnected")
+  assert.deepEqual(await check(), { configured: false })
+  assert.deepEqual((await (await agent()).json()).current, codex)
+  assert.equal(await send(201, 6, "/stats"), "目前共 3 則訊息。")
+  assert.equal(await send(202, 4, "/stats"), "目前共 2 則訊息。")
+  assert.deepEqual(
+    deliveries.filter((d) => d.chat_id === 201).map((d) => d.reply_parameters.message_id),
+    [1, 2, 4],
+  )
+})
+
+test("disconnect before reading a legacy grant is durable; a stale model is not silently replaced", async () => {
+  const state = "legacy-disconnect"
+  const stale = { provider: codex.provider, modelId: "retired-model" }
+  await restart(state)
+  await (await legacyAccess()).seed(stale, await legacyGrant(encryption.ENCRYPTION_KEY.value))
+  await restart(state)
+  assert.deepEqual((await (await agent()).json()).current, stale)
+  assert.equal((await grants()).legacy, true)
+  assert.equal((await connection("DELETE")).state, "disconnected")
+  await restart(state)
+  assert.equal((await grants()).legacy, false)
+  assert.equal((await connection()).state, "disconnected")
+  assert.deepEqual((await (await agent()).json()).current, stale)
+  const repaired = await agent({ current: gemma, allowed: [gemma], thinkingLevel: "off" })
+  assert.equal(repaired.status, 200)
+  assert.deepEqual((await repaired.json()).current, gemma)
+  await restart("state")
+})
+
+registerProviderTests({
+  start,
+  stop: () => worker.dispose(),
+  admin,
+  send,
+  delivered,
+  assertSealed,
+  fetch: (...args) => worker.dispatchFetch(...args),
+  external,
+  encryption,
 })

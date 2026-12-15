@@ -1,0 +1,305 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { setTimeout as wait } from "node:timers/promises"
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all"
+
+const gemma = { provider: "cloudflare-workers-ai", modelId: "@cf/google/gemma-4-26b-a4b-it" }
+const openai = { provider: "openai", modelId: "gpt-5.4-mini" }
+const custom = {
+  id: "studio",
+  name: "Studio",
+  endpoint: "https://one.example.com/v1",
+  modelIds: ["sample"],
+}
+const selection = { provider: custom.id, modelId: "sample" }
+const failure = "目前無法取得回覆，請稍後再試。"
+const upstream = []
+let hold
+let discovery = "normal"
+
+export async function providerOutbound(request, completion, responses) {
+  const { hostname, pathname, origin } = new URL(request.url)
+  const key =
+    request.headers.get("x-api-key") ??
+    request.headers.get("Authorization")?.replace(/^Bearer /, "")
+  if (key?.startsWith("catalog-key-")) {
+    const body = await request.json()
+    const id = key.slice("catalog-key-".length)
+    const model = getBuiltinModel(id, body.model)
+    assert.ok(model)
+    assert.equal(origin, new URL(model.baseUrl).origin)
+    if (model.api === "openai-completions") return completion("catalog reply")
+    return responses(body, model.api === "anthropic-messages")
+  }
+  if (!hostname.endsWith(".example.com")) return
+  upstream.push({ hostname, pathname })
+  assert.equal(key, hostname === "one.example.com" ? "private-studio-key" : "private-other-key")
+  if (pathname.endsWith("/models")) {
+    if (discovery === "redirect")
+      return Response.redirect("https://blocked.example.com/v1/models", 302)
+    if (discovery === "large") return new Response(" ".repeat(140000))
+    if (discovery === "many") return Response.json({ data: Array(101).fill({ id: "id" }) })
+    if (discovery === "echo") return Response.json({ data: [{ id: key }] })
+    if (discovery === "slow") await pause()
+    return Response.json({ data: [{ id: "sample" }, { id: "studio/next" }] })
+  }
+  assert.equal(pathname, "/v1/chat/completions")
+  const body = await request.json()
+  upstream.at(-1).messages = JSON.stringify(body.messages)
+  const text = body.messages.at(-1).content
+  if (text === "hold") await pause()
+  if (text === "redirect")
+    return Response.redirect("https://blocked.example.com/v1/chat/completions", 307)
+  return completion("studio reply")
+}
+
+async function pause() {
+  hold.started.resolve()
+  await hold.resume.promise
+}
+
+async function whileHeld(start, change) {
+  hold = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+  const pending = start()
+  try {
+    await Promise.race([
+      hold.started.promise,
+      wait(5000, null, { ref: false }).then(() => assert.fail("Request not started")),
+    ])
+    await change()
+  } finally {
+    hold.resume.resolve()
+  }
+  return pending
+}
+
+export function registerProviderTests({
+  start,
+  stop,
+  send,
+  admin,
+  delivered,
+  fetch,
+  external,
+  assertSealed,
+  encryption,
+}) {
+  const env = {
+    ...encryption,
+    OPENAI_API_KEY: { type: "text", value: "mock-openai" },
+    CUSTOM_PROVIDER_ORIGINS: {
+      type: "text",
+      value:
+        "https://one.example.com,https://two.example.com,https://127.0.0.1,https://dev.local,https://user@one.example.com",
+    },
+  }
+  async function restart(state, bindings = env) {
+    await stop()
+    await start(bindings, state)
+  }
+  async function api(path, body, status = 200, token = "test-admin") {
+    const response = await fetch(`https://rise.test/api/agent${path}`, {
+      method: !body ? "GET" : path ? "POST" : "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+    })
+    assert.equal(
+      response.status,
+      status,
+      `${body?.action ?? path} ${body?.id ?? body?.current?.provider ?? ""}: ${response.status} instead of ${status}`,
+    )
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    const text = await response.text()
+    assert.doesNotMatch(
+      text,
+      /private-studio-key|private-other-key|catalog-key-|mock-openai|test-admin/,
+    )
+    return JSON.parse(text)
+  }
+  const action = (body, status) => api("/providers", body, status)
+  const check = (id) => api("/providers/check", { id })
+  const discover = (status) =>
+    api("/providers/discover", { id: custom.id, endpoint: custom.endpoint }, status)
+  const save = (provider, status) => action({ action: "save", provider }, status)
+  const connect = (
+    key,
+    id = custom.id,
+    status,
+    endpoint = id === custom.id ? custom.endpoint : undefined,
+  ) => action({ action: "setKey", key, id, endpoint }, status)
+  const policy = (current, allowed, thinkingLevel = "off", status) =>
+    api("", { current, allowed, thinkingLevel }, status)
+
+  test("Provider inventory, auth sources and policy never expose stored credentials or silently fall back", async () => {
+    await restart("providers", {})
+    const initial = await api("")
+    assert.deepEqual(initial.allowed, [gemma])
+    assert.equal(initial.encryptionAvailable, false)
+    assert.equal(initial.providers.find((p) => p.id === gemma.provider).source, "binding")
+    assert.ok(initial.providers.find((p) => p.id === "github-copilot").unavailable)
+    assert.ok(initial.providers.find((p) => p.id === "kimi-coding").oauth)
+    assert.deepEqual(
+      initial.providers
+        .filter((p) => p.oauth)
+        .map((p) => p.id)
+        .sort(),
+      ["kimi-coding", "openai-codex", "xai"],
+    )
+    for (const path of ["/providers", "/providers/check", "/providers/discover", "/login"])
+      await api(path, path === "/login" ? undefined : { id: "openai" }, 401, "test-webhook")
+    await connect("private-other-key", "openai", 409)
+    await connect("private-other-key", gemma.provider, 400)
+    await connect("invalid\nkey", "openai", 400)
+    await connect("a".repeat(132000), "openai", 400)
+    await action({ action: "login", id: "openai" }, 400)
+    await api("", openai, 409)
+    await restart("providers")
+    assert.equal((await check("openai")).configured, true)
+    await api("", openai, 409)
+    await policy(openai, [gemma], "off", 409)
+    await policy(openai, [gemma, openai], "unsupported", 400)
+    await policy(gemma, [gemma, gemma], "off", 400)
+    await policy(gemma, [gemma, { provider: "unknown", modelId: "bad" }], "off", 400)
+    const added = await policy(gemma, [gemma, openai])
+    assert.deepEqual(added.current, gemma)
+    await connect("private-other-key", "openai")
+    const getSource = async () => (await api("")).providers.find((p) => p.id === "openai").source
+    assert.equal(await getSource(), "apiKey")
+    await stop()
+    await assertSealed("providers", "provider:openai-credential")
+    await start({ ...env, ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } }, "providers")
+    await connect("private-studio-key", "openai", 409)
+    await action({ action: "useSecret", id: "openai" }, 409)
+    assert.equal((await check("openai")).configured, false)
+    await restart("providers")
+    assert.equal(await getSource(), "apiKey")
+    assert.equal((await check("openai")).configured, true)
+    await action({ action: "disconnect", id: "openai" })
+    await restart("providers")
+    assert.equal(await getSource(), null)
+    assert.equal((await check("openai")).configured, false)
+    await policy(openai, [openai], "high", 409)
+    await action({ action: "useSecret", id: "openai" })
+    assert.equal(await getSource(), "secret")
+    await policy(openai, [openai], "high")
+    await admin(301, "approve")
+    await send(301, 101, "think harder")
+    assert.equal((await delivered(301, 101)).text, "OpenAI reply")
+    assert.equal(external.at(-1).reasoning.effort, "high")
+    await policy(openai, [openai], "low")
+    await send(301, 102, "think less")
+    assert.equal((await delivered(301, 102)).text, "OpenAI reply")
+    assert.equal(external.at(-1).reasoning.effort, "low")
+    assert.match(JSON.stringify(external.at(-1)), /think harder/)
+    await restart("providers", {
+      ...env,
+      OPENAI_API_KEY: { type: "text", value: "rotated-openai" },
+    })
+    await send(301, 103, "new secret")
+    assert.equal((await delivered(301, 103)).text, "OpenAI reply")
+    assert.doesNotMatch(JSON.stringify(external.at(-1)), /think harder|think less/)
+  })
+
+  test("Provider catalog exercises a chat model for each advertised Pi API key provider", async () => {
+    await restart("catalog", encryption)
+    const { providers } = await api("")
+    const usable = providers.filter((p) => p.apiKey)
+    assert.ok(usable.length > 20)
+    await admin(302, "approve")
+    for (const [i, p] of usable.entries()) {
+      const model = p.models[0]
+      assert.ok(model, p.id)
+      await connect(`catalog-key-${p.id}`, p.id)
+      assert.equal((await check(p.id)).configured, true, p.id)
+      const current = { provider: p.id, modelId: model.id }
+      await policy(current, [current], model.thinkingLevels[0])
+      await send(302, 200 + i, "catalog check")
+      const answer = (await delivered(302, 200 + i)).text
+      assert.match(answer, /^(OpenAI|Anthropic|catalog) reply$/, p.id)
+    }
+  })
+
+  test("Custom provider validation and bounded discovery reject unapproved destinations, redirects and stale results", async () => {
+    await restart("custom")
+    const before = upstream.length
+    assert.deepEqual((await api("")).customOrigins, [
+      "https://one.example.com",
+      "https://two.example.com",
+    ])
+    for (const endpoint of [
+      "http://one.example.com",
+      "https://not-approved.example.com",
+      "https://one.example.com@evil.example.com",
+      "https://user@one.example.com",
+      "https://one.example.com/?secret=key",
+      "https://one.example.com/a/../b",
+      "https://127.0.0.1",
+      "https://dev.local",
+      "https://[::1]",
+      "https://one.example.com:8800",
+    ]) {
+      await save({ ...custom, endpoint }, 400)
+    }
+    await save({ ...custom, id: "openai" }, 400)
+    await save({ ...custom, modelIds: ["bad\nvalue"] }, 400)
+    await save(custom)
+    await discover(409)
+    await action({ action: "login", id: custom.id }, 400)
+    await connect("private-studio-key")
+    assert.equal((await check(custom.id)).configured, true)
+    assert.equal(upstream.length, before)
+    assert.deepEqual((await discover()).modelIds, ["sample", "studio/next"])
+    for (discovery of ["many", "large", "echo", "redirect"]) await discover(502)
+    assert.equal(upstream.length, before + 5)
+    assert.deepEqual((await api("")).allowed, [gemma])
+    discovery = "slow"
+    await whileHeld(
+      () => discover(409),
+      () => save({ ...custom, endpoint: "https://two.example.com/v1" }),
+    )
+    discovery = "normal"
+    assert.equal((await check(custom.id)).configured, false)
+    await action({ action: "remove", id: custom.id })
+  })
+
+  test("Custom provider endpoint changes isolate context and revoke queued requests; removed permissions stop retries", async () => {
+    await restart("isolation")
+    await save(custom)
+    await connect("private-studio-key")
+    await policy(selection, [gemma, selection])
+    await action({ action: "remove", id: custom.id }, 409)
+    await save({ ...custom, modelIds: [] }, 409)
+    await admin(303, "approve")
+    const before = upstream.length
+    await whileHeld(
+      () => send(303, 301, "hold"),
+      async () => {
+        await send(303, 302, "old destination only")
+        await save({ ...custom, endpoint: "https://two.example.com/v1" })
+        await connect("private-studio-key", custom.id, 409)
+        await connect("private-other-key", custom.id, 200, "https://two.example.com/v1")
+      },
+    )
+    assert.equal((await delivered(303, 302)).text, failure)
+    assert.equal(upstream.length, before + 1)
+    await send(303, 303, "new destination")
+    assert.equal((await delivered(303, 303)).text, "studio reply")
+    assert.equal(upstream.at(-1).hostname, "two.example.com")
+    assert.doesNotMatch(upstream.at(-1).messages, /hold|old destination only|private-/)
+    await send(303, 304, "redirect")
+    assert.equal((await delivered(303, 304)).text, failure)
+    assert.ok(!upstream.some((r) => r.hostname === "blocked.example.com"))
+    const count = upstream.length
+    await whileHeld(
+      () => send(303, 305, "hold"),
+      async () => {
+        await send(303, 306, "no longer allowed")
+        await policy(gemma, [gemma])
+      },
+    )
+    assert.equal((await delivered(303, 306)).text, failure)
+    assert.equal((await check(custom.id)).configured, true)
+    assert.equal(upstream.length, count + 1)
+    await action({ action: "remove", id: custom.id })
+  })
+}
