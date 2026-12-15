@@ -2,11 +2,9 @@
 
 Rise is a Telegram assistant on Cloudflare Workers. It uses Pi Durable for conversation history. The default model is [Gemma 4 26B A4B IT](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/) on Workers AI. The React/Radix admin page and Telegram addressing rules are adapted from Sumire.
 
-Run npm commands at the repository root. The workspaces share one `package-lock.json`:
+## Architecture
 
-- [`apps/bot`](apps/bot/src): Worker entry point, chat access, Telegram transport and Pi sessions.
-- [`apps/web`](apps/web/src): sign-in, model selection and chat access management. The admin token stays in browser memory.
-- [`packages/contracts`](packages/contracts/src): shared TypeScript types for the admin API.
+The Worker checks chat access and queues approved questions in a separate `ChatSession` for each chat. Pi Durable sends the active conversation to the selected model. The session sends the reply to Telegram.
 
 ```mermaid
 flowchart LR
@@ -22,19 +20,63 @@ flowchart LR
     Session -->|sendMessage| Telegram
 ```
 
-## Use the bot
+### Project Structure
 
-1. Send `/id` in a private chat or `/id@YourBot` in a group. `/start`, `/help` and `/id` work before approval.
+Run npm commands at the repository root. The workspaces share one `package-lock.json`:
+
+- [`apps/bot`](apps/bot/src): Worker entry point, chat access, Telegram transport and Pi sessions.
+- [`apps/web`](apps/web/src): sign-in, model selection and chat access management. The admin token stays in browser memory.
+- [`packages/contracts`](packages/contracts/src): shared TypeScript types for the admin API.
+
+## Quick Start
+
+### Prerequisites
+
+Use Node.js 26 and npm. Run `npm ci` at the repository root. You need a Cloudflare account and, for a new installation, a dedicated Telegram bot from [BotFather](https://t.me/BotFather). The default Workers AI model needs no separate API key.
+
+### Deployment
+
+Wrangler deploys the Worker as `rise` at `https://rise.<your-subdomain>.workers.dev`. No tunnel is needed.
+
+If your existing Worker has a different name, follow [Worker Migration](#worker-migration) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
+
+1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.secrets.production`.
+2. Keep Worker secrets in `.secrets.production` at the repository root. If upgrading, rename `.dev.vars.production` to `.secrets.production` and move only `BOT_TOKEN` from `.env` into it. Preserve the existing secret values.
+
+   Do not reuse a polling bot's token. For a new deployment only, generate independent admin and webhook secrets:
+
+   ```sh
+   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .secrets.production)
+   ```
+
+   Add `BOT_TOKEN` to `.secrets.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .secrets.production` for both new and existing deployments.
+
+3. Check the deployment, then deploy the Worker and register the Telegram webhook:
+
+   ```sh
+   npm run deploy -- --dry-run
+   just deploy
+   ```
+
+   Without `just`, use `npm run deploy -- --webhook`. After Wrangler succeeds, the script registers and verifies the webhook at `/telegram/<bot_username>` on the deployed `workers.dev` URL. It refuses to replace a different webhook. A dry run does not contact Telegram. To deploy only the Worker, run `npm run deploy`.
+
+   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
+
+If registration fails, see [Webhook Registration](#webhook-registration).
+
+### Verification
+
+1. Send `/id` in a private chat with the bot.
 2. Sign in to the Worker URL with `ADMIN_TOKEN`. Approve the returned `chat_id`.
-3. Send a question. In groups, mention the bot or reply to it. Address commands to the bot, for example `/stats@YourBot`.
+3. Send a question and confirm that the bot replies.
+
+## Usage
+
+`/start`, `/help` and `/id` work before approval. In groups, mention the bot or reply to it. Address commands to the bot, for example `/id@YourBot` or `/stats@YourBot`.
 
 `/stats` counts accepted messages. `/reset` clears the counter, drops pending replies and starts a new model context. It does **not** erase stored history. Pausing or revoking access does not delete the conversation either.
 
-Each chat has a SQLite-backed Durable Object. Everyone in the same group, including different forum topics, shares that chat's context. Approved prompts and replies are stored in the object. Pi sends the active conversation to the selected provider. No shell, file or other agent tools are enabled.
-
-Commands use Telegram's webhook response. For questions, the Worker acknowledges the update after queuing it. A Durable Object alarm processes one message at a time and sends the answer with the Bot API. The session remembers 128 recent update IDs. A delivery retry uses the same Pi submission ID to avoid repeating inference. Telegram can still receive a duplicate if the send succeeds but its acknowledgement is lost.
-
-## Select the provider and model
+## Configuration
 
 Sign in to the admin page. Use **聊天管理** for chat access and **模型供應商** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
 
@@ -44,7 +86,61 @@ Sign in to the admin page. Use **聊天管理** for chat access and **模型供�
 
 The next accepted message uses the new settings. Queued messages keep their original model and thinking level. Rise does not reroute them if you revoke access, remove the model or change the credential or endpoint. Changing only the model or level keeps the conversation. Changing the provider, custom endpoint or account starts a new context without deleting history or resetting the message count.
 
-### Provider compatibility
+### Credentials and Device Login
+
+Workers AI and existing Worker Secrets work without `ENCRYPTION_KEY`. To save keys or OAuth grants, set it in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
+
+```sh
+test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.production &&
+  openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
+```
+
+- **API key:** Enter it in the provider's key field and select **儲存金鑰**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
+- **Device login:** Select **使用裝置碼登入（OAuth）**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
+- **Unreadable credential:** If **檢查本機設定** reports **憑證無法讀取**, ask the deployment operator to restore the original `ENCRYPTION_KEY` first. Check again after deployment. If recovery is impossible, select **中斷連線** and confirm. This permanently removes only that provider's saved credential. Set up the connection again.
+- **Disconnect:** Switch the bot first to avoid interrupted replies. **中斷連線** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
+
+## Privacy
+
+Each chat has a SQLite-backed Durable Object. Everyone in the same group, including different forum topics, shares that chat's context. Approved prompts and replies are stored in the object. Pi sends the active conversation to the selected provider. No shell, file or other agent tools are enabled.
+
+## Troubleshooting
+
+### Webhook Registration
+
+If webhook registration fails, the Worker is already deployed. To retry without deploying again, use the HTTPS URL that Wrangler printed:
+
+```sh
+npm run webhook -- https://rise.your-subdomain.workers.dev
+```
+
+With `just`, run `just webhook` if Wrangler printed `https://rise.narumitw.workers.dev`. For any other deployment, pass its URL explicitly: `just webhook https://rise.your-subdomain.workers.dev`.
+
+Send `/id` in a private chat with the bot to check that it replies.
+
+### Worker Migration
+
+Skip this section for new installations or if the Worker is already named `rise`. Deploying `rise` as a separate Worker does not carry over chat history, access rules or provider settings.
+
+1. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Verify that the new admin URL shows the existing chats and settings. If the rename fails or the data is missing, stop before deploying.
+2. Check the bot's URL with [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If it matches the old webhook, call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates. If you do not recognize the URL, stop and check the bot token.
+3. Run `just webhook https://rise.your-subdomain.workers.dev` with your current Cloudflare account subdomain.
+
+### Upgrades and Recovery
+
+The first load preserves the old model as the initial allowed selection. A fresh installation allows only Gemma. Repair a missing model by selecting a connected replacement and removing the invalid entry. The first successful check or use converts the old Codex grant. A later disconnect takes precedence over old data.
+
+- **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
+- **Rollback:** Check that the older Worker understands the selected model, queued messages and latest credentials. Older versions cannot read converted grants or enforce the allowed list. If incompatible, pause affected chats and fix forward or have the owner reauthorize. Do not restore a stale grant or overwrite newer chat permissions by restoring the entire admin object.
+- **Account owner:** After confirming provider terms, permissions and cost approval, complete any MFA and verify the intended model in an isolated chat. Local checks do not establish billing, quota or production behavior.
+
+## Reference
+
+### Message Delivery
+
+Commands use Telegram's webhook response. For questions, the Worker acknowledges the update after queuing it. A Durable Object alarm processes one message at a time and sends the answer with the Bot API. The session remembers 128 recent update IDs. A delivery retry uses the same Pi submission ID to avoid repeating inference. Telegram can still receive a duplicate if the send succeeds but its acknowledgement is lost.
+
+### Provider Compatibility
 
 Rise reads Pi's chat catalog at startup. This table covers Pi AI 1.10.0. The tests use simulated upstreams and exercise one chat model for each enabled API key provider. They do not confirm live service access or every model.
 
@@ -61,21 +157,7 @@ Rise reads Pi's chat catalog at startup. This table covers Pi AI 1.10.0. The tes
 | Amazon Bedrock, Azure, Cloudflare AI Gateway, Google Vertex                                                                                                                                         | Disabled. Require signing, deployment, account or project settings that Rise does not accept.                                           |
 | Google AI Ultra, Google, Mistral, Radius, Typesafe                                                                                                                                                  | Disabled. Respectively require an OAuth client, Google transport, Mistral transport, Pi Messages transport, or a chat catalog.          |
 
-### Credentials and device login
-
-Workers AI and existing Worker Secrets work without `ENCRYPTION_KEY`. To save keys or OAuth grants, set it in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
-
-```sh
-test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.production &&
-  openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
-```
-
-- **API key:** Enter it in the provider's key field and select **儲存金鑰**. The key is write-only. The admin Durable Object encrypts it and OAuth credentials with AES-GCM, bound to the provider and endpoint. Rise does not read local credential files or arbitrary environment variables.
-- **Device login:** Select **使用裝置碼登入（OAuth）**. Follow the provider link and complete authorization within four minutes or the displayed shorter limit. Never share the code or send it to Telegram. Only one login can run at a time. If polling is interrupted by a Worker restart, start again. Rise refreshes tokens on demand.
-- **Unreadable credential:** If **檢查本機設定** reports **憑證無法讀取**, ask the deployment operator to restore the original `ENCRYPTION_KEY` first. Check again after deployment. If recovery is impossible, select **中斷連線** and confirm. This permanently removes only that provider's saved credential. Set up the connection again.
-- **Disconnect:** Switch the bot first to avoid interrupted replies. **中斷連線** stops use of that credential; it does not revoke access at the provider. Rise does not fall back to another source. Select a Worker Secret explicitly to use it again. Signing out of the admin page does not disconnect the bot.
-
-### Custom OpenAI-compatible providers
+### Custom OpenAI-Compatible Providers
 
 1. The deployment operator must approve public HTTPS origins in the optional Worker variable `CUSTOM_PROVIDER_ORIGINS`. For example, add `"vars": { "CUSTOM_PROVIDER_ORIGINS": "https://api.example.com,https://models.example.org" }` to `wrangler.jsonc` before deploying. Use only trusted public services whose DNS and paths you control or trust. Do not allow private gateways, shared proxies or untrusted subdomains. Leave the variable unset to disable custom connections.
 2. Select **新增自訂供應商**. Enter a unique ID, name and base URL such as `https://api.example.com/v1`. Do not include credentials, a port, query, fragment or trailing slash. Save the provider, then enter a separate API key. Changing the endpoint disconnects the old key. No OAuth token is forwarded.
@@ -98,15 +180,9 @@ All routes require the admin bearer token and return `Cache-Control: no-store`. 
 }
 ```
 
-### Upgrade and recovery
+## Contributing
 
-The first load preserves the old model as the initial allowed selection. A fresh installation allows only Gemma. Repair a missing model by selecting a connected replacement and removing the invalid entry. The first successful check or use converts the old Codex grant. A later disconnect takes precedence over old data.
-
-- **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
-- **Rollback:** Check that the older Worker understands the selected model, queued messages and latest credentials. Older versions cannot read converted grants or enforce the allowed list. If incompatible, pause affected chats and fix forward or have the owner reauthorize. Do not restore a stale grant or overwrite newer chat permissions by restoring the entire admin object.
-- **Account owner:** After confirming provider terms, permissions and cost approval, complete any MFA and verify the intended model in an isolated chat. Local checks do not establish billing, quota or production behavior.
-
-## Develop and test
+### Local Development
 
 Use Node.js 26 and npm:
 
@@ -134,55 +210,13 @@ curl -sS http://127.0.0.1:8787/telegram/RiseBot \
 
 The response contains `目前共 0 則訊息。` for a new chat. Change `update_id` and `message_id` for each new update. This example omits `BOT_TOKEN` so it cannot send messages to Telegram. Use `npm test` for local AI conversations. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
 
-## Deploy
+### Git Hooks
 
-Wrangler deploys the Worker as `rise` at `https://rise.<your-subdomain>.workers.dev`. No tunnel is needed.
+Install [prek](https://prek.j178.dev/installation/) and [uv](https://docs.astral.sh/uv/getting-started/installation/), then run `prek install` to enable the README, Biome and zizmor checks. Run `prek run --all-files` to check the whole repository.
 
-### Rename an existing Worker before deploying
+Run `prek run check-readme --all-files` to check the README alone. Keep the project introduction and the [required sections](scripts/check-readme.py). Start with `## Architecture`, then include an explanation, a Mermaid diagram and `### Project Structure`.
 
-Skip this section for new installations or if the Worker is already named `rise`. Deploying `rise` as a separate Worker does not carry over chat history, access rules or provider settings.
-
-1. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Verify that the new admin URL shows the existing chats and settings. If the rename fails or the data is missing, stop before deploying.
-2. Check the bot's URL with [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If it matches the old webhook, call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates. If you do not recognize the URL, stop and check the bot token.
-3. Run `just webhook https://rise.your-subdomain.workers.dev` with your current Cloudflare account subdomain.
-
-### Deploy and register the webhook
-
-1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.secrets.production`.
-2. Keep Worker secrets in `.secrets.production` at the repository root. If upgrading, rename `.dev.vars.production` to `.secrets.production` and move only `BOT_TOKEN` from `.env` into it. Preserve the existing secret values.
-
-   For a new deployment only, create a dedicated bot with [BotFather](https://t.me/BotFather). Do not reuse a polling bot's token. Generate independent admin and webhook secrets:
-
-   ```sh
-   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .secrets.production)
-   ```
-
-   Add `BOT_TOKEN` to `.secrets.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .secrets.production` for both new and existing deployments.
-
-3. Check the deployment, then deploy the Worker and register the Telegram webhook:
-
-   ```sh
-   npm run deploy -- --dry-run
-   just deploy
-   ```
-
-   Without `just`, use `npm run deploy -- --webhook`. After Wrangler succeeds, the script registers and verifies the webhook at `/telegram/<bot_username>` on the deployed `workers.dev` URL. It refuses to replace a different webhook. A dry run does not contact Telegram. To deploy only the Worker, run `npm run deploy`.
-
-   The deploy script runs Wrangler in strict mode. It uploads only `ADMIN_TOKEN`, `WEBHOOK_SECRET`, `BOT_TOKEN` and, if set, `ENCRYPTION_KEY` as Worker secrets. The AI binding does not need a separate model key. Never upload `.env` as a secrets file.
-
-4. If webhook registration fails, the Worker is already deployed. To retry without deploying again, use the HTTPS URL that Wrangler printed:
-
-   ```sh
-   npm run webhook -- https://rise.your-subdomain.workers.dev
-   ```
-
-   With `just`, run `just webhook` if Wrangler printed `https://rise.narumitw.workers.dev`. For any other deployment, pass its URL explicitly: `just webhook https://rise.your-subdomain.workers.dev`.
-
-   Send `/id` in a private chat with the bot to check that it replies.
-
-## Contribute
-
-Install [prek](https://prek.j178.dev/installation/) and run `prek install` to enable the Biome and zizmor hooks. Run `prek run --all-files` to check the whole repository.
+### Changesets
 
 Use `npm run changeset` to record releasable changes. For example:
 
@@ -191,3 +225,7 @@ npm run changeset -- --patch @narumitw/rise -m "Fix duplicate Telegram replies."
 ```
 
 The release workflow manages versions of private workspaces. Deploying the Worker is a separate step.
+
+## License
+
+Rise is licensed under the [GNU Affero General Public License, version 3](LICENSE).
