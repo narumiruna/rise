@@ -23,9 +23,16 @@ async function admin(request: Request, env: Env, path: string) {
     return json({ error: "Unauthorized" }, 401)
   }
   const access = env.ACCESS.getByName("admin")
+  if (path === "/api/agent/codex") {
+    if (request.method === "GET") return json(await access.codexStatus())
+    if (request.method === "POST") return json(await access.connectCodex())
+    if (request.method === "DELETE") return json(await access.disconnectCodex())
+    return json({ error: "Method not allowed" }, 405)
+  }
   if (path === "/api/agent") {
     const providers = catalog(env)
-    if (request.method === "GET") return json({ current: await access.model(), providers })
+    if (request.method === "GET")
+      return json({ current: await access.model(), providers, codex: await access.codexStatus() })
     if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405)
     const input = await request.json<AgentModel>().catch(() => null)
     const provider = providers.find((item) => item.id === input?.provider)
@@ -34,8 +41,8 @@ async function admin(request: Request, env: Env, path: string) {
     }
     if (provider.missingSecret) return json({ error: "Provider not configured" }, 409)
     const current = { provider: provider.id, modelId: input.modelId }
-    await access.setModel(current)
-    return json({ current, providers })
+    if (!(await access.setModel(current))) return json({ error: "Sign in to Codex first" }, 409)
+    return json({ current, providers, codex: await access.codexStatus() })
   }
   if (request.method === "GET") return json(await access.list())
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405)
@@ -54,7 +61,8 @@ async function admin(request: Request, env: Env, path: string) {
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname
-    if (path === "/api/chats" || path === "/api/agent") return admin(request, env, path)
+    if (path === "/api/chats" || path === "/api/agent" || path === "/api/agent/codex")
+      return admin(request, env, path)
     const username = /^\/telegram\/([a-zA-Z0-9_]{1,32})$/.exec(path)?.[1]
     if (!username) return new Response("Not found", { status: 404 })
     if (request.method !== "POST") return new Response(null, { status: 405 })

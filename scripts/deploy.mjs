@@ -5,18 +5,25 @@ import { join } from "node:path"
 import { parseArgs, parseEnv } from "node:util"
 
 const { values } = parseArgs({ options: { "dry-run": { type: "boolean" } } })
-const { BOT_TOKEN, CLOUDFLARE_API_TOKEN } = parseEnv(readFileSync(".env", "utf8"))
-const { ADMIN_TOKEN, WEBHOOK_SECRET } = parseEnv(readFileSync(".dev.vars.production", "utf8"))
+const { CLOUDFLARE_API_TOKEN } = parseEnv(readFileSync(".env", "utf8"))
+const { ADMIN_TOKEN, WEBHOOK_SECRET, BOT_TOKEN, CODEX_ENCRYPTION_KEY } = parseEnv(
+  readFileSync(".secrets.production", "utf8"),
+)
+if (CODEX_ENCRYPTION_KEY !== undefined && !/^[a-f0-9]{64}$/i.test(CODEX_ENCRYPTION_KEY)) {
+  throw new Error("CODEX_ENCRYPTION_KEY must be a 32-byte hex key.")
+}
 if (!BOT_TOKEN || !ADMIN_TOKEN || !WEBHOOK_SECRET) {
-  throw new Error(
-    "Set BOT_TOKEN in .env and ADMIN_TOKEN and WEBHOOK_SECRET in .dev.vars.production.",
-  )
+  throw new Error("Set BOT_TOKEN, ADMIN_TOKEN and WEBHOOK_SECRET in .secrets.production.")
 }
 
-// Only these three values belong in the Worker. Keep them out of the command line.
+// Allowlist Worker secrets. Keep them out of the command line.
 using directory = mkdtempDisposableSync(join(tmpdir(), "rise-deploy-"))
 const file = join(directory.path, "secrets.json")
-writeFileSync(file, JSON.stringify({ ADMIN_TOKEN, WEBHOOK_SECRET, BOT_TOKEN }), { mode: 0o600 })
+writeFileSync(
+  file,
+  JSON.stringify({ ADMIN_TOKEN, WEBHOOK_SECRET, BOT_TOKEN, CODEX_ENCRYPTION_KEY }),
+  { mode: 0o600 },
+)
 const args = ["deploy", "--strict", "--secrets-file", file]
 if (values["dry-run"]) args.push("--dry-run")
 execFileSync("wrangler", args, {

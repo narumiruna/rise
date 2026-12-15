@@ -5,7 +5,11 @@ export type AgentProvider = {
   models: { id: string; name: string }[]
   missingSecret: string | null
 }
-export type AgentSettings = { current: AgentModel; providers: AgentProvider[] }
+export type CodexStatus =
+  | { state: "unavailable" | "disconnected" | "starting" | "connected" | "failed" }
+  | { state: "pending"; code: string; expiresAt: number }
+
+export type AgentSettings = { current: AgentModel; providers: AgentProvider[]; codex: CodexStatus }
 
 export type Chat = { id: number; paused: boolean }
 export type Change = { id: number; action: "approve" | "pause" | "resume" | "revoke" }

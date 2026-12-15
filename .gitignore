@@ -72,6 +72,7 @@ web_modules/
 
 # Cloudflare Workers
 .dev.vars*
+.secrets.production
 .wrangler/
 worker-configuration.d.ts
 

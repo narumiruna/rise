@@ -1,16 +1,19 @@
 import type { AgentModel, AgentSettings } from "@narumitw/rise-contracts"
 import { Button, Flex, Heading, Text } from "@radix-ui/themes"
 import { useState } from "react"
+import { CodexLogin } from "./codex-login"
 import "./agent-settings.css"
 
 export function AgentSettingsForm({
-  settings: { current, providers },
+  settings: { current, providers, codex },
+  onCodex,
   busy,
   onSave,
 }: {
   settings: AgentSettings
   busy: boolean
   onSave(model: AgentModel): Promise<boolean>
+  onCodex(method: "POST" | "DELETE"): void
 }) {
   const [draft, setDraft] = useState(current)
   const provider = providers.find((item) => item.id === draft.provider)
@@ -21,6 +24,7 @@ export function AgentSettingsForm({
     changed &&
     provider &&
     !provider.missingSecret &&
+    (provider.id !== "openai-codex" || codex.state === "connected") &&
     provider.models.some((model) => model.id === draft.modelId)
 
   return (
@@ -102,6 +106,14 @@ export function AgentSettingsForm({
               : "同一供應商內切換模型會保留對話內容。"}
         </Text>
       </form>
+      {draft.provider === "openai-codex" && (
+        <CodexLogin
+          status={codex}
+          active={current.provider === "openai-codex"}
+          busy={busy}
+          onChange={onCodex}
+        />
+      )}
     </section>
   )
 }
