@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "durable-object-starter",
+  "main": "apps/bot/src/index.ts",
+  "ai": { "binding": "AI" },
+  "secrets": { "required": ["ADMIN_TOKEN", "WEBHOOK_SECRET", "BOT_TOKEN"] },
+  "compatibility_date": "2026-12-08",
+  "compatibility_flags": ["fetch_redirect_error", "enable_abortsignal_rpc"],
+  "build": { "command": "npm run build:web", "watch_dir": "apps/web/src" },
+  "assets": {
+    "directory": "./apps/web/dist",
+    "run_worker_first": ["/api/*", "/telegram/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCESS", "class_name": "ChatAccess" },
+      { "name": "CHATS", "class_name": "ChatSession" }
+    ]
+  },
+  "exports": {
+    "ChatAccess": { "type": "durable-object", "storage": "sqlite" },
+    "ChatSession": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

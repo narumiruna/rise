@@ -70,6 +70,11 @@ web_modules/
 .env.*
 !.env.example
 
+# Cloudflare Workers
+.dev.vars*
+.wrangler/
+worker-configuration.d.ts
+
 # parcel-bundler cache (https://parceljs.org/)
 .cache
 .parcel-cache

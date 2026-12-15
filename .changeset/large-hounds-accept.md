@@ -1,6 +1,6 @@
 ---
 
-typescript-template: minor
+"@narumitw/rise": minor
 
 ---
 

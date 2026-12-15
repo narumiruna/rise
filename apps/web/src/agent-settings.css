@@ -1,0 +1,21 @@
+.agent-settings label {
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+.agent-settings select {
+  display: block;
+  inline-size: 100%;
+  padding-inline: 0.5rem;
+  margin-block-start: 0.25rem;
+  border: 1px solid var(--gray-10);
+  background: var(--color-panel-solid);
+  color: var(--ink);
+  font: inherit;
+}
+.agent-settings select:focus-visible {
+  outline: 2px solid var(--teal-11);
+  outline-offset: 2px;
+}
+.agent-settings #agent-note {
+  overflow-wrap: anywhere;
+}
