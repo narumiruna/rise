@@ -1,11 +1,18 @@
+import { Combobox } from "@base-ui/react/combobox"
 import type {
   AgentModel,
   AgentPolicy,
   AgentProvider,
   AgentSettings,
 } from "@narumitw/rise-contracts"
-import { PlusIcon } from "@radix-ui/react-icons"
-import { Badge, Button, Flex, Heading, Text, TextField } from "@radix-ui/themes"
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  Cross2Icon,
+  MagnifyingGlassIcon,
+  PlusIcon,
+} from "@radix-ui/react-icons"
+import { Badge, Button, Flex, Heading, Text } from "@radix-ui/themes"
 import { useState } from "react"
 
 export function sameModel(a: AgentModel, b: AgentModel) {
@@ -44,12 +51,10 @@ export function Catalog({
   onChange(policy: AgentPolicy): void
   onReview(): void
 }) {
-  const [query, setQuery] = useState("")
   const [modelId, setModelId] = useState("")
-  const models = provider.models.filter((m) =>
-    `${m.name} ${m.id}`.toLowerCase().includes(query.trim().toLowerCase()),
-  )
-  const choice = models.find((m) => m.id === modelId)
+  const [filtering, setFiltering] = useState(false)
+  const selected = provider.models.find((model) => model.id === modelId)
+  const choice = !filtering && selected
   const item = { provider: provider.id, modelId }
   const added = policy.allowed.some((m) => sameModel(m, item))
   return (
@@ -63,38 +68,59 @@ export function Catalog({
         </Text>
       ) : (
         <>
-          {provider.models.length > 8 && (
-            <search aria-label="搜尋聊天模型">
-              <label htmlFor="model-search">搜尋模型</label>
-              <TextField.Root
-                type="search"
-                id="model-search"
-                name="model-search"
-                placeholder="名稱或 ID"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </search>
-          )}
-          <label htmlFor="catalog-model">
-            供應商模型
-            <select
-              id="catalog-model"
-              name="model"
-              value={choice?.id ?? ""}
-              onChange={(event) => setModelId(event.target.value)}
-            >
-              <option value="" disabled>
-                {models.length ? "選擇要允許的模型" : "找不到符合的模型"}
-              </option>
-              {models.map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.name}
-                  {model.name !== model.id && ` · ${model.id}`}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Combobox.Root
+            items={provider.models}
+            value={selected ?? null}
+            onValueChange={(model) => setModelId(model?.id ?? "")}
+            onInputValueChange={(_, details) => setFiltering(details.reason === "input-change")}
+            onOpenChange={(open) => {
+              if (!open) setFiltering(false)
+            }}
+            isItemEqualToValue={(a, b) => a.id === b.id}
+            itemToStringLabel={({ name, id }) => (name === id ? name : `${name} · ${id}`)}
+            itemToStringValue={(model) => model.id}
+            disabled={disabled}
+            autoHighlight
+          >
+            <div>
+              <label htmlFor="catalog-model">供應商模型</label>
+              <Combobox.InputGroup className="model-combo">
+                <MagnifyingGlassIcon aria-hidden />
+                <Combobox.Input
+                  id="catalog-model"
+                  placeholder="搜尋模型名稱或 ID"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+                <Combobox.Clear aria-label="清除模型選擇">
+                  <Cross2Icon aria-hidden />
+                </Combobox.Clear>
+                <Combobox.Trigger aria-label="顯示模型清單">
+                  <ChevronDownIcon aria-hidden />
+                </Combobox.Trigger>
+              </Combobox.InputGroup>
+            </div>
+            <Combobox.Portal>
+              <Combobox.Positioner sideOffset={5} className="model-menu">
+                <Combobox.Popup className="model-popup">
+                  <Combobox.Empty className="model-empty">找不到符合的模型</Combobox.Empty>
+                  <Combobox.List aria-label="供應商模型">
+                    {(model: AgentProvider["models"][number]) => (
+                      <Combobox.Item key={model.id} value={model} className="model-option">
+                        <span>
+                          {model.name}
+                          {model.name !== model.id && <small> {model.id}</small>}
+                        </span>
+                        <Combobox.ItemIndicator>
+                          <CheckIcon aria-hidden />
+                        </Combobox.ItemIndicator>
+                      </Combobox.Item>
+                    )}
+                  </Combobox.List>
+                </Combobox.Popup>
+              </Combobox.Positioner>
+            </Combobox.Portal>
+          </Combobox.Root>
           <Text as="p" size="2" color="gray" role="status">
             {!provider.source
               ? "請先連線，再加入允許清單。"

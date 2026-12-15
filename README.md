@@ -39,7 +39,7 @@ Commands use Telegram's webhook response. For questions, the Worker acknowledges
 Sign in to the admin page. Use **聊天管理** for chat access and **模型供應商** for Pi settings. On a phone, open **管理選單** first. The sidebar uses `?section=Chats` and `?section=Model+Providers`. Back and Forward keep unsaved edits in memory. Reloading the page or signing out discards them.
 
 1. Search for a provider and connect it. **檢查本機設定** checks local configuration only. It does not refresh tokens, run a model or verify your account's permissions or quota.
-2. Select a chat model and click **加入允許清單**. Adding a model does not select it.
+2. Open **供應商模型** to browse models or type a name or ID to filter them. Choose a result with a click or the arrow keys and Enter, then click **加入允許清單**. Adding a model does not switch the bot.
 3. Under **全域模型設定**, select **Bot 模型** and a supported **推理等級 (Thinking Level)**. Click **儲存模型設定** to apply the list, model and level together. All approved chats share the account and its costs.
 
 The next accepted message uses the new settings. Queued messages keep their original model and thinking level. Rise does not reroute them if you revoke access, remove the model or change the credential or endpoint. Changing only the model or level keeps the conversation. Changing the provider, custom endpoint or account starts a new context without deleting history or resetting the message count.
