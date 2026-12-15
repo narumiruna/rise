@@ -6,5 +6,5 @@ deploy:
     npm run deploy -- --webhook
 
 # Retry webhook registration without deploying the Worker.
-webhook url="https://durable-object-starter.narumi-7be.workers.dev":
+webhook url="https://rise.narumitw.workers.dev":
     npm run webhook -- {{quote(url)}}

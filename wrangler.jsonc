@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "durable-object-starter",
+  "name": "rise",
   "main": "apps/bot/src/index.ts",
   "ai": { "binding": "AI" },
   "secrets": { "required": ["ADMIN_TOKEN", "WEBHOOK_SECRET", "BOT_TOKEN"] },

@@ -2,10 +2,7 @@ import { readFile } from "node:fs/promises"
 import { parseEnv } from "node:util"
 
 function isWorkerUrl(url) {
-  return (
-    typeof url === "string" &&
-    /^https:\/\/durable-object-starter\.[a-z0-9-]+\.workers\.dev\/?$/.test(url)
-  )
+  return typeof url === "string" && /^https:\/\/rise\.[a-z0-9-]+\.workers\.dev\/?$/.test(url)
 }
 
 export function deployedWorkerUrl(output) {
@@ -14,8 +11,7 @@ export function deployedWorkerUrl(output) {
     .split("\n")
     .map((line) => JSON.parse(line))
     .findLast((entry) => entry.type === "deploy")
-  const origin =
-    deployment?.worker_name === "durable-object-starter" && deployment.targets?.find(isWorkerUrl)
+  const origin = deployment?.worker_name === "rise" && deployment.targets?.find(isWorkerUrl)
   if (!origin) throw new Error("Wrangler did not report a workers.dev URL. Webhook not registered.")
   return origin
 }
@@ -45,7 +41,7 @@ export async function registerWebhook(origin, { BOT_TOKEN, WEBHOOK_SECRET }) {
   const current = await telegram(BOT_TOKEN, "getWebhookInfo")
   if (typeof current?.url !== "string") throw new Error("Could not check the current webhook.")
   if (current.url && current.url !== url) {
-    throw new Error("This bot already has a different webhook. Use a new bot from BotFather.")
+    throw new Error("This bot has a different webhook. See README.md for Worker renames.")
   }
   await telegram(BOT_TOKEN, "setWebhook", {
     url,
