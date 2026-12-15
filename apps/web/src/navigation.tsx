@@ -114,7 +114,13 @@ export function SideNavigation({
         ))}
       </nav>
       <div className="sidebar-garden" aria-hidden="true" />
-      <Button className="sign-out" type="button" variant="ghost" disabled={busy} onClick={onSignOut}>
+      <Button
+        className="sign-out"
+        type="button"
+        variant="ghost"
+        disabled={busy}
+        onClick={onSignOut}
+      >
         <ExitIcon aria-hidden /> 登出
       </Button>
     </aside>

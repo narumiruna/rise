@@ -1,4 +1,6 @@
-<svg viewBox="0 0 240 260" preserveAspectRatio="xMinYMax meet" xmlns="http://www.w3.org/2000/svg"><defs><g id="leaf">
+<svg viewBox="0 0 240 260" preserveAspectRatio="xMinYMax meet" xmlns="http://www.w3.org/2000/svg">
+  <title>Sumire flowers</title>
+  <defs><g id="leaf">
       <path d="M0 0C-66 7-131-47-130-119C-128-185-45-243-14-293C-3-243 76-183 74-119C72-64 31-44 0 0Z"/>
       <path fill="none" stroke="#e4e6bd" stroke-width="1.6" opacity=".57" d="M5 6 Q-54-85 -15-268 M-17-43Q-50-50-97-107 M-26-94Q-70-120-90-161 M-27-143Q-56-180-57-201 M-19-58Q24-93 47-141 M-26-112Q16-154 22-197 M-25-171Q-5-209-5-232"/>
     </g>

@@ -1,13 +1,13 @@
 body {
   margin: 0;
 }
-.radix-themes {
+#root > .radix-themes {
   background: var(--surface-main);
   color: var(--ink);
 }
 .admin-shell {
   display: grid;
-  grid-template-columns: 15.25rem minmax(0, 1fr);
+  grid-template-columns: clamp(13.25rem, 16.7vw, 15.75rem) minmax(0, 1fr);
   min-block-size: 100dvh;
 }
 .admin-shell main {
@@ -31,7 +31,7 @@ body {
 .admin-shell form .rt-Button[type="submit"]:enabled:hover {
   background: var(--forest-dark);
 }
-.admin-shell :is(.chat-access, .agent-panel) {
+.admin-shell .chat-access {
   max-inline-size: 66rem;
   padding: 1rem;
   border: 1px solid var(--surface-line);
@@ -56,7 +56,7 @@ body {
   block-size: 100dvh;
   display: flex;
   flex-direction: column;
-  padding: 1.125rem 0.875rem;
+  padding: 2.125rem 1rem 1.125rem;
   background: var(--surface-sidebar);
   border-inline-end: 1px solid var(--surface-line);
   overflow-y: auto;
@@ -75,7 +75,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  margin-block: 1.5rem;
+  margin-block: 2.5rem 1.5rem;
 }
 .sidebar a {
   display: flex;
@@ -107,9 +107,32 @@ body {
 .sidebar .mobile-menu {
   display: none;
 }
+.sidebar-garden {
+  flex: 1;
+  margin: 0 -1rem 0.5rem;
+  background: url("./assets/sidebar-garden.svg") left bottom / contain no-repeat;
+}
 .sidebar .sign-out {
-  margin-block-start: auto;
+  box-sizing: border-box;
+  margin: 0;
+  justify-content: start;
+  padding: 0.875rem 1.0625rem 0;
+  border-block-start: 1px solid #d3dfd1;
+  border-radius: 0;
   color: var(--forest);
+  font-size: 0.875rem;
+}
+@media (width > 48rem) {
+  .sidebar-brand .rt-Text:first-child {
+    font-size: 1.5rem;
+  }
+  .sidebar-brand .brand-caption {
+    font-size: 0.75rem;
+  }
+  .sidebar a {
+    font-size: 0.9375rem;
+    padding-inline: 1.0625rem;
+  }
 }
 @media (forced-colors: active) {
   .sidebar a[aria-current="page"] {
@@ -131,11 +154,12 @@ body {
     flex-flow: row wrap;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.375rem 1rem;
+    padding: 0.1875rem 1rem;
     border-inline-end: 0;
     border-block-end: 1px solid var(--surface-line);
   }
   .sidebar .mobile-menu {
+    box-sizing: border-box;
     display: inline-flex;
     min-inline-size: 3rem;
     margin: 0 0 0 -0.5rem;
@@ -150,6 +174,11 @@ body {
     inline-size: 2rem;
     block-size: 2rem;
   }
+  .sidebar .sign-out {
+    padding: 0 0.5rem;
+    border: none;
+  }
+  .sidebar-garden,
   .sidebar .brand-caption,
   .sidebar nav[data-open="false"] {
     display: none;
