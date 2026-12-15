@@ -1,15 +1,19 @@
-.agent-settings,
-.agent-notice {
-  max-inline-size: 66rem;
-  overflow-wrap: anywhere;
+.rt-DialogOverlay:has(.provider-manager)::before {
+  background: #11271f60;
+  backdrop-filter: blur(3px);
+}
+.provider-card .rt-Badge {
+  padding: 0.25rem 0.5625rem;
+  border-radius: 1rem;
 }
 .agent-notice {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
   background: var(--surface-main);
+  overflow-wrap: anywhere;
 }
-.agent-notice p:not(:empty) {
+.agent-notice p:where(:not(:empty)) {
   padding: 0.625rem 1rem;
   border-inline-start: 3px solid currentColor;
   background: var(--garden-soft);
@@ -18,38 +22,57 @@
 .agent-notice [role="alert"]:not(:empty) {
   background: var(--red-3);
 }
-.agent-settings {
-  display: grid;
-  gap: 1rem;
-  container-type: inline-size;
+
+.provider-manager {
+  color: var(--ink);
+  border-radius: 1.25rem;
+  overflow-wrap: anywhere;
 }
-.agent-settings :is(h2, h3, button, input, select, textarea, a) {
-  scroll-margin-block-start: 6rem;
+.provider-manager .rt-Button {
+  border-radius: 0.625rem;
 }
-.agent-settings :is(h2, h3, button, select, a):focus-visible {
+.provider-manager .rt-Button.rt-variant-solid {
+  background: var(--forest);
+}
+.provider-manager .rt-Button.rt-variant-solid:disabled {
+  opacity: 0.5;
+}
+.provider-manager :is(.rt-TextFieldRoot, select) {
+  min-height: 3rem;
+  border-radius: 0.625rem;
+}
+.provider-manager :is(button, summary):focus-visible {
   outline: 2px solid var(--forest);
   outline-offset: 2px;
 }
-.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot) {
+.provider-manager summary {
+  color: var(--forest);
+  font-size: 0.875rem;
+  font-weight: 550;
+  cursor: pointer;
+  padding-block: 0.75rem;
+}
+.provider-manager :is(.rt-TextFieldRoot, .rt-TextAreaRoot) {
   box-shadow: inset 0 0 0 1px var(--gray-10);
 }
-.agent-settings :is(.rt-TextFieldInput, .rt-TextAreaInput) {
+.provider-manager :is(.rt-TextFieldInput, .rt-TextAreaInput) {
   font-size: 1rem;
 }
-.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot, select) {
+.provider-manager :is(.rt-TextFieldRoot, .rt-TextAreaRoot, select) {
   margin-block-start: 0.375rem;
 }
-.agent-settings :is(.rt-TextFieldRoot, .rt-TextAreaRoot):has(:user-invalid, [aria-invalid="true"]) {
+.provider-manager
+  :is(.rt-TextFieldRoot, .rt-TextAreaRoot):has(:user-invalid, [aria-invalid="true"]) {
   box-shadow: inset 0 0 0 1px var(--red-10);
 }
-.agent-settings label {
+.provider-manager label {
   display: block;
   flex: 1 1 14rem;
   min-inline-size: 0;
   font-size: 0.9375rem;
   font-weight: 500;
 }
-.agent-settings select {
+.provider-manager select {
   display: block;
   inline-size: 100%;
   padding-inline: 0.625rem;
@@ -60,11 +83,11 @@
   font: inherit;
   font-weight: 400;
 }
-.agent-settings select:disabled {
+.provider-manager select:disabled {
   color: var(--ink-muted);
   background: var(--gray-2);
 }
-.agent-settings .rt-Button,
+.provider-manager .rt-Button,
 .provider-confirm .rt-Button {
   block-size: auto;
   min-block-size: 3rem;
@@ -72,14 +95,14 @@
   white-space: normal;
   padding-block: 0.375rem;
 }
-.agent-settings .rt-Button:where(:enabled),
+.provider-manager .rt-Button:where(:enabled),
 .provider-results button:where(:enabled) {
   cursor: pointer;
 }
-.agent-settings .rt-Badge {
+.provider-manager .rt-Badge {
   white-space: nowrap;
 }
-.agent-settings :is(.rt-Code, .rt-Button) {
+.provider-manager :is(.rt-Code, .rt-Button) {
   overflow-wrap: anywhere;
 }
 .model-combo {
@@ -168,87 +191,117 @@
   padding: 0.75rem;
   color: var(--ink-muted);
 }
-.agent-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  border-radius: 0.75rem;
-  background: var(--garden-soft);
-  color: var(--forest-dark);
-  padding: 1rem;
-}
-.agent-summary > div {
-  flex: 1 1 16rem;
-}
-.provider-browser {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  margin-block-start: 1.25rem;
-}
-.provider-results,
-.allowed-list {
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
+
 .provider-results {
-  margin-block-start: 0.5rem;
-  overflow-y: auto;
-  max-block-size: 9.5rem;
+  list-style: none;
   padding: 0.25rem;
-  scroll-padding-block: 0.25rem;
+  margin: 0.5rem 0;
+  max-block-size: min(23rem, 45dvh);
+  overflow-y: auto;
 }
-.provider-results button,
-.allowed-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.625rem;
-  min-block-size: 3rem;
-}
+.provider-heading,
 .provider-results button {
   background: transparent;
   color: var(--ink);
-  inline-size: 100%;
-  border: 0;
-  border-radius: 0.5rem;
+  border: none;
+  display: flex;
+  align-items: center;
+  gap: 0.6875rem;
+  text-align: start;
+  min-height: 3rem;
   font: inherit;
   font-size: 0.9375rem;
-  text-align: start;
+  width: 100%;
+  padding: 0.8125rem 0.9375rem;
+  border-radius: 0.8125rem;
+  cursor: pointer;
 }
-.provider-results button > span:first-child,
-.allowed-list li > div {
-  flex: 1 1 8rem;
-}
-.provider-results button:hover {
-  background: var(--gray-3);
-}
-.provider-results [aria-current] {
+.provider-results button:hover,
+.provider-heading:hover {
   background: var(--garden-soft);
-  color: var(--forest-dark);
-  font-weight: 600;
-  box-shadow: inset 3px 0 var(--forest);
 }
-.skip-directory:not(:focus) {
-  position: absolute;
-  clip-path: inset(50%);
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
+.provider-heading > span:nth-child(2),
+.provider-results button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.provider-heading > svg {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.provider-heading[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.provider-card {
+  border: 1px solid var(--surface-line);
+  border-radius: 0.8125rem;
+  margin-block-end: 0.75rem;
+}
+.provider-card small {
+  display: block;
+  color: var(--ink-muted);
+  font-size: 0.75rem;
+  margin-block-start: 0.1875rem;
 }
 .provider-detail {
+  padding: 0 1rem 0.25rem;
   border-block-start: 1px solid var(--surface-line);
-  padding-block-start: 1rem;
-  min-inline-size: 0;
+}
+.provider-detail:where(:has(> details + details):not(:has(> details[open]))) > details {
+  display: inline-block;
+  margin-inline-end: 0.75rem;
+}
+.provider-detail details[open] + details {
+  border-block-start: 1px solid var(--surface-line);
+}
+.provider-detail details[open] {
+  padding-block-end: 0.75rem;
+}
+:where(.provider-detail) > .agent-group {
+  margin-block-end: 0.75rem;
+}
+.provider-detail > p {
+  margin-block: 0.75rem;
+}
+.model-checklist {
+  max-block-size: 16rem;
+  overflow-y: auto;
+  padding: 0.3125rem 0;
+  border-block-end: 1px solid var(--surface-line);
+}
+.provider-manager .model-check {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.875rem;
+  padding: 0.375rem 0.25rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.model-check input {
+  accent-color: var(--forest);
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  margin: 0;
+}
+.model-check:has(:disabled) {
+  cursor: default;
+}
+.model-check .rt-Badge {
+  margin-inline-start: auto;
+}
+.catalog {
+  display: grid;
+  gap: 0.625rem;
+}
+.catalog p:empty {
+  display: none;
 }
 .agent-group,
-.custom-fields,
-.policy-fields {
+.custom-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
@@ -265,17 +318,8 @@
 .agent-group p:empty {
   position: absolute;
 }
-.allowed-list {
-  max-block-size: 22rem;
-  overflow-y: auto;
-}
-.allowed-list li {
-  border-block-end: 1px solid var(--surface-line);
-}
-.allowed-list li:last-child {
-  border-block-end: 0;
-}
-.agent-settings .endpoint-warning {
+
+.provider-manager .endpoint-warning {
   display: flex;
   gap: 0.5rem;
   align-items: center;
@@ -305,28 +349,17 @@
 .provider-confirm {
   overflow-wrap: anywhere;
 }
-@container (width >= 42rem) {
-  .provider-browser {
-    grid-template-columns: 31% minmax(0, 1fr);
-  }
-  .provider-detail {
-    border-block-start: 0;
-    padding-block-start: 0;
-    padding-inline-start: 1.25rem;
-    border-inline-start: 1px solid var(--surface-line);
-  }
-  .provider-results {
-    max-block-size: 22rem;
-  }
-  .policy-fields {
-    grid-template-columns: minmax(0, 2fr) minmax(15rem, 1fr);
-  }
-}
+
 @media (width <= 48rem) {
-  .agent-notice {
+  .agent-settings > .agent-notice {
     inset-block-start: 3.8125rem;
   }
-  .agent-settings :is(h2, h3, button, input, select, textarea, a) {
-    scroll-margin-block-start: 10rem;
+  .provider-manager {
+    padding: 1.125rem;
+  }
+  .provider-heading,
+  .provider-results button {
+    gap: 0.5rem;
+    padding: 0.75rem;
   }
 }
