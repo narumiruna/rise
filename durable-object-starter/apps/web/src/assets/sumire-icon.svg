@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 128 128">
+  <title>Sumire · 白菫花印</title>
+  <defs>
+    <linearGradient id="ground" x1=".15" y1="0" x2=".85" y2="1">
+      <stop stop-color="#32785e"/>
+      <stop offset="1" stop-color="#0d3e36"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#fffef2"/>
+      <stop offset="1" stop-color="#ffedb9"/>
+    </linearGradient>
+    <linearGradient id="gold" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#ffda76"/>
+      <stop offset="1" stop-color="#f1a434"/>
+    </linearGradient>
+    <path id="petal" fill="url(#ivory)" d="M-2-12C-12-18-21.5-29-21.5-37C-21.5-49-9-54 0-47C9-54 21.5-49 21.5-37C21.5-29 12-18 2-12L0-26Z"/>
+  </defs>
+  <rect width="128" height="128" rx="33" fill="url(#ground)"/>
+  <g transform="translate(64 63)">
+    <use xlink:href="#petal" transform="rotate(-36)"/>
+    <use xlink:href="#petal" transform="rotate(36)"/>
+    <use xlink:href="#petal" transform="rotate(108) scale(.96 .93)"/>
+    <use xlink:href="#petal" transform="rotate(-108) scale(.96 .93)"/>
+    <use xlink:href="#petal" transform="rotate(180)"/>
+    <circle r="9" fill="url(#gold)"/>
+  </g>
+</svg>

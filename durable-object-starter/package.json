@@ -1,0 +1,30 @@
+{
+  "name": "durable-object-starter",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "start": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "build:web": "vite build apps/web",
+    "build": "npm run cf-typegen && tsc && tsc -p apps/web",
+    "test": "node --test test/worker.mjs",
+    "webhook": "node scripts/webhook.mjs"
+  },
+  "dependencies": {
+    "@radix-ui/react-icons": "1.3.2",
+    "@radix-ui/themes": "3.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "^5.5.2",
+    "vite": "8.4.2",
+    "wrangler": "^4.173.1"
+  }
+}

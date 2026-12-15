@@ -1,0 +1,78 @@
+.session-page {
+  display: grid;
+  grid-template-columns: 46% minmax(0, 1fr);
+  grid-template-rows: minmax(5rem, 1fr) auto minmax(5rem, 1fr);
+  max-width: none;
+  min-height: 100dvh;
+  padding: 0;
+  color: var(--ink);
+  background: var(--surface-main);
+}
+.session-garden {
+  grid-row: 1 / -1;
+  width: 100%;
+  height: 100%;
+  contain: size;
+  object-fit: cover;
+  background: var(--garden-deep);
+}
+.session-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  justify-self: center;
+  width: min(400px, 100% - 80px);
+  overflow-wrap: anywhere;
+}
+.session-content header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.session-content .brand-icon {
+  width: 48px;
+  height: 48px;
+}
+.session-content #current-section-heading {
+  font-size: clamp(1.375rem, 6.7vw, 1.8125rem);
+  font-weight: 680;
+  line-height: 1.35;
+  letter-spacing: -0.035em;
+}
+.session-content > p,
+.session-content aside p {
+  color: var(--ink-muted);
+  margin: 0;
+}
+.session-content .rt-Button {
+  min-height: 50px;
+  gap: 10px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.session-content {
+  grid-row: 2;
+}
+.session-content form {
+  display: grid;
+  gap: 0.75rem;
+}
+.session-content .rt-TextFieldRoot {
+  min-height: 48px;
+  box-shadow: inset 0 0 0 1px var(--gray-10);
+}
+@media (max-width: 780px) {
+  .session-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: clamp(132px, 29svh, 282px) auto 1fr;
+  }
+  .session-garden {
+    grid-area: 1 / 1;
+    object-position: center 46%;
+  }
+  .session-content {
+    width: min(400px, 100% - 54px);
+    padding-block: clamp(32px, 6svh, 66px) 25px;
+  }
+}
