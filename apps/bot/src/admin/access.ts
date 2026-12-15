@@ -1,52 +1,69 @@
 import { DurableObject } from "cloudflare:workers"
 
-import type { AgentModel, Change, Chat } from "@narumitw/rise-contracts"
-import { defaultModel } from "../agent/models"
-import { CodexAuth } from "./codex"
+import type {
+  AgentModel,
+  AgentPolicy,
+  Change,
+  Chat,
+  ProviderAction,
+} from "@narumitw/rise-contracts"
+import type { ModelEnv, Snapshot } from "../agent/models"
+import { Providers } from "./providers"
 
 export class ChatAccess extends DurableObject {
-  #codex: CodexAuth
+  #providers: Providers
 
-  constructor(ctx: DurableObjectState, env: Env & { ENCRYPTION_KEY?: string }) {
+  constructor(ctx: DurableObjectState, env: ModelEnv) {
     super(ctx, env)
-    this.#codex = new CodexAuth(ctx.storage, env.ENCRYPTION_KEY)
+    this.#providers = new Providers(ctx.storage, env)
+    void ctx.blockConcurrencyWhile(() => this.#providers.auth.trackSecrets())
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0)",
     )
   }
 
   override alarm() {
-    return this.#codex.authorize()
+    return this.#providers.auth.alarm()
   }
 
-  codexStatus() {
-    return this.#codex.status()
+  async codex(method: string) {
+    if (method === "POST")
+      await this.#providers.change({ action: "login", id: "openai-codex" }, false)
+    if (method === "DELETE")
+      await this.#providers.change({ action: "disconnect", id: "openai-codex" }, false)
+    return this.#providers.auth.codexStatus()
   }
 
-  connectCodex() {
-    return this.#codex.start()
+  login() {
+    return this.#providers.auth.login()
   }
 
-  disconnectCodex() {
-    return this.#codex.disconnect()
+  settings() {
+    return this.#providers.settings()
   }
 
-  codexAccessToken() {
-    return this.#codex.accessToken()
+  async update(input: AgentModel | AgentPolicy | ProviderAction, policy: boolean) {
+    const status = await this.#providers.change(input, policy)
+    return status === 200 ? this.settings() : status
   }
 
-  model() {
-    return this.ctx.storage.kv.get<AgentModel>("agent-model") ?? defaultModel
-  }
-
-  setModel(model: AgentModel) {
-    if (model.provider === "openai-codex" && this.codexStatus().state !== "connected") return false
-    this.ctx.storage.kv.put("agent-model", model)
-    return true
+  async inspect(id: string, discovery: boolean, endpoint?: string) {
+    if (discovery) return this.#providers.discover(id, endpoint)
+    return { configured: await this.#providers.check(id) }
   }
 
   modelForChat(id: number) {
-    return this.allowed(id) ? this.model() : null
+    return this.allowed(id) ? this.#providers.snapshot() : null
+  }
+
+  permitted(id: number, job: Snapshot) {
+    return this.allowed(id) && this.#providers.matches(job)
+  }
+
+  async authorize(id: number, job: Snapshot) {
+    if (!this.permitted(id, job)) return
+    const auth = await this.#providers.auth.resolve(job.provider, job.endpoint)
+    return this.permitted(id, job) ? auth : undefined
   }
 
   allowed(id: number) {

@@ -1,15 +1,30 @@
-import * as anthropic from "@earendil-works/pi-ai/api/anthropic-messages"
-import * as codex from "@earendil-works/pi-ai/api/openai-codex-responses"
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai"
 import * as completions from "@earendil-works/pi-ai/api/openai-completions"
-import * as openai from "@earendil-works/pi-ai/api/openai-responses"
-import { createModels, createProvider } from "@earendil-works/pi-ai/models"
-import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models"
+import {
+  createModels,
+  createProvider,
+  getSupportedThinkingLevels,
+  type Provider,
+} from "@earendil-works/pi-ai/models"
+import { builtinProviders, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all"
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models"
-import { OPENAI_MODELS } from "@earendil-works/pi-ai/providers/openai.models"
-import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models"
 import type { AgentModel, AgentProvider } from "@narumitw/rise-contracts"
+import { approvedEndpoint, approvedOrigins, customModel, customStream } from "./custom"
 
-type ModelEnv = Env & { OPENAI_API_KEY?: string; ANTHROPIC_API_KEY?: string }
+export type ModelEnv = Env & {
+  ENCRYPTION_KEY?: string
+  OPENAI_API_KEY?: string
+  ANTHROPIC_API_KEY?: string
+  CUSTOM_PROVIDER_ORIGINS?: string
+}
+
+export type Snapshot = AgentModel & {
+  thinkingLevel?: ModelThinkingLevel
+  revision?: number
+  source?: AgentProvider["source"]
+  endpoint?: string
+  version?: string
+}
 
 // Only these binding models share the OpenAI stream and thinking controls below.
 const workersModels = [
@@ -22,31 +37,81 @@ export const defaultModel: AgentModel = {
   modelId: workersModels[0].id,
 }
 
-const providers = [
-  { id: defaultModel.provider, name: "Cloudflare Workers AI", models: workersModels, secret: null },
-  {
-    id: "openai-codex",
-    name: "OpenAI Codex",
-    models: Object.values(OPENAI_CODEX_MODELS),
-    secret: null,
-  },
-  { id: "openai", name: "OpenAI", models: Object.values(OPENAI_MODELS), secret: "OPENAI_API_KEY" },
-  {
-    id: "anthropic",
-    name: "Anthropic",
-    models: Object.values(ANTHROPIC_MODELS),
-    secret: "ANTHROPIC_API_KEY",
-  },
-] as const
+const registry = createModels()
+for (const provider of builtinProviders()) registry.setProvider(provider)
+export function authProvider(id: string): Provider | undefined {
+  return registry.getProvider(id)
+}
 
-export function catalog(env: ModelEnv): AgentProvider[] {
-  return providers.map(({ id, name, models, secret }) => ({
+const transports = new Set([
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "openai-codex-responses",
+])
+const reasons = new Map([
+  ["github-copilot", "Pi 的登入流程可能變更 GitHub 帳號的模型政策，這裡不會自動執行。"],
+  ["cloudflare-ai-gateway", "需要另設 Cloudflare 帳號和 Gateway。"],
+  ["azure", "需要 Azure 部署端點。"],
+  ["google-ai-ultra", "需要應用程式專屬的 Google OAuth client。"],
+  ["google-vertex", "需要 Google Cloud 專案與地區設定。"],
+  ["amazon-bedrock", "需要 AWS 簽署與區域設定。"],
+])
+
+function supported(model: Model<Api>) {
+  return (
+    transports.has(model.api) &&
+    model.baseUrl.startsWith("https://") &&
+    !model.baseUrl.includes("{")
+  )
+}
+type CatalogEntry = Pick<AgentProvider, "id" | "name" | "apiKey" | "oauth" | "unavailable"> & {
+  models: { id: string; name: string; thinkingLevels: ModelThinkingLevel[] }[]
+}
+function describe(id: string): CatalogEntry {
+  const provider = authProvider(id)
+  const name = provider?.name ?? id
+  if (id === defaultModel.provider)
+    return {
+      id,
+      name: "Cloudflare Workers AI",
+      apiKey: false,
+      oauth: false,
+      models: workersModels.map((m) => ({ id: m.id, name: m.name, thinkingLevels: ["off"] })),
+    }
+  const chat = registry.getModels(id)
+  const models = chat
+    .filter(supported)
+    .map((m) => ({ id: m.id, name: m.name, thinkingLevels: getSupportedThinkingLevels(m) }))
+  const unavailable =
+    reasons.get(id) ??
+    (!chat.length
+      ? "沒有可用的聊天模型。"
+      : !models.length
+        ? "Workers 尚未整合此供應商的傳輸協定。"
+        : undefined)
+  return {
     id,
     name,
-    models: models.map(({ id, name }) => ({ id, name })),
-    missingSecret: secret && !env[secret]?.trim() ? secret : null,
-  }))
+    unavailable,
+    apiKey: !unavailable && Boolean(provider?.auth.apiKey?.login),
+    oauth:
+      !unavailable &&
+      Boolean(provider?.auth.oauth) &&
+      (id === "openai-codex" || id === "kimi-coding" || id === "xai"),
+    models: unavailable ? [] : models,
+  }
 }
+
+export const builtins = new Map(
+  [
+    ...new Set([
+      defaultModel.provider,
+      ...registry.getProviders().map((p) => p.id),
+      ...getBuiltinProviders(),
+    ]),
+  ].map((id) => [id, describe(id)]),
+)
 
 function workersAI(ai: Ai) {
   // Only the inference payload goes to the binding, never SDK HTTP headers.
@@ -74,40 +139,52 @@ function workersAI(ai: Ai) {
   } satisfies Pick<typeof completions, "stream" | "streamSimple">
 }
 
+// Attach only the selected model. Pi resolves credentials just before each
+// generation (including an alarm retry), never from the persisted queue.
 export function agentModels(env: ModelEnv) {
   const models = createModels()
-  for (const { id, name, models: choices, secret } of providers) {
-    if (id === "openai-codex") {
+  function prepare(chatId: number, snapshot: Snapshot) {
+    models.clearProviders()
+    const { provider: id, modelId, endpoint } = snapshot
+    const auth = {
+      apiKey: {
+        name: id,
+        resolve: async () => {
+          const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
+          if (!auth) throw new Error("Provider access unavailable")
+          return { auth }
+        },
+      },
+    }
+    if (id === defaultModel.provider) {
       models.setProvider(
         createProvider({
           id,
-          name,
-          models: choices,
-          auth: {
-            apiKey: {
-              name: "ChatGPT OAuth",
-              resolve: async () => {
-                const apiKey = await env.ACCESS.getByName("admin").codexAccessToken()
-                return apiKey ? { auth: { apiKey } } : undefined
-              },
-            },
-          },
-          api: codex,
+          auth,
+          models: workersModels.filter((m) => m.id === modelId),
+          api: workersAI(env.AI),
         }),
       )
-      continue
+    } else if (
+      endpoint &&
+      approvedEndpoint(endpoint, approvedOrigins(env.CUSTOM_PROVIDER_ORIGINS)) &&
+      !builtins.has(id)
+    ) {
+      models.setProvider(
+        createProvider({
+          id,
+          auth,
+          models: [customModel(id, modelId, endpoint)],
+          api: customStream(endpoint),
+        }),
+      )
+    } else {
+      const p = authProvider(id)
+      const model = registry.getModel(id, modelId)
+      if (p && model && supported(model) && !builtins.get(id)?.unavailable) {
+        models.setProvider({ ...p, auth, getModels: () => [model], getAllModels: () => [model] })
+      }
     }
-    const apiKey = secret ? env[secret]?.trim() : "binding"
-    if (!apiKey) continue
-    models.setProvider(
-      createProvider({
-        id,
-        name,
-        models: choices,
-        auth: { apiKey: { name, resolve: async () => ({ auth: { apiKey } }) } },
-        api: id === "openai" ? openai : id === "anthropic" ? anthropic : workersAI(env.AI),
-      }),
-    )
   }
-  return models
+  return { models, prepare }
 }

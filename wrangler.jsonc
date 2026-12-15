@@ -5,7 +5,11 @@
   "ai": { "binding": "AI" },
   "secrets": { "required": ["ADMIN_TOKEN", "WEBHOOK_SECRET", "BOT_TOKEN"] },
   "compatibility_date": "2026-12-08",
-  "compatibility_flags": ["fetch_redirect_error", "enable_abortsignal_rpc"],
+  "compatibility_flags": [
+    "fetch_redirect_error",
+    "enable_abortsignal_rpc",
+    "nodejs_compat_do_not_populate_process_env"
+  ],
   "build": { "command": "npm run build:web", "watch_dir": "apps/web/src" },
   "assets": {
     "directory": "./apps/web/dist",

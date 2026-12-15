@@ -1,15 +1,42 @@
 export type AgentModel = { provider: string; modelId: string }
+export type AgentPolicy = { current: AgentModel; allowed: AgentModel[]; thinkingLevel: string }
+export type CustomProvider = { id: string; name: string; endpoint: string; modelIds: string[] }
 export type AgentProvider = {
   id: string
   name: string
-  models: { id: string; name: string }[]
+  models: { id: string; name: string; thinkingLevels: string[] }[]
   missingSecret: string | null
+  unavailable?: string
+  source: "binding" | "secret" | "apiKey" | "oauth" | null
+  credentialUnreadable: boolean
+  secretAvailable: boolean
+  apiKey: boolean
+  oauth: boolean
+  endpoint?: string
 }
 export type CodexStatus =
   | { state: "unavailable" | "disconnected" | "starting" | "connected" | "failed" }
   | { state: "pending"; code: string; expiresAt: number }
-
-export type AgentSettings = { current: AgentModel; providers: AgentProvider[]; codex: CodexStatus }
+export type ProviderLogin = {
+  id: string
+  provider: string
+  state: "starting" | "pending" | "failed"
+  code?: string
+  url?: string
+  expiresAt: number
+}
+export type AgentSettings = AgentPolicy & {
+  providers: AgentProvider[]
+  codex: CodexStatus
+  login: ProviderLogin | null
+  encryptionAvailable: boolean
+  customOrigins: string[]
+}
+export type ProviderAction =
+  | { action: "save"; provider: CustomProvider }
+  | { action: "remove" | "disconnect" | "useSecret" | "login"; id: string }
+  | { action: "cancel"; id: string; operationId: string }
+  | { action: "setKey"; id: string; key: string; endpoint?: string }
 
 export type Chat = { id: number; paused: boolean }
 export type Change = { id: number; action: "approve" | "pause" | "resume" | "revoke" }

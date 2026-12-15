@@ -20,7 +20,7 @@
     "build": "npm run cf-typegen && npm run typecheck",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "check": "biome ci .",
-    "test": "npm test --workspace apps/bot",
+    "test": "node --test scripts/webhook.test.mjs && npm test --workspace apps/bot",
     "ci": "npm run check && npm run build && npm test",
     "changeset": "changeset",
     "release": "npm run build && changeset publish"

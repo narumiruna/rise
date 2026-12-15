@@ -15,6 +15,27 @@ function token(version) {
   return `mock-access.${btoa(JSON.stringify(claims))}.${version}`
 }
 
+// Legacy CodexAuth sealed the Pi OAuth credential without additional data.
+export async function legacyGrant(hex) {
+  const credential = {
+    type: "oauth",
+    accountId: "mock-account",
+    access: token("old"),
+    refresh: "mock-refresh-original",
+    expires: Date.now() - 1000,
+  }
+  const key = await crypto.subtle.importKey("raw", Buffer.from(hex, "hex"), "AES-GCM", false, [
+    "encrypt",
+  ])
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(JSON.stringify(credential)),
+  )
+  return { iv, data }
+}
+
 export async function authorize(request) {
   const path = new URL(request.url).pathname
   if (path === "/api/accounts/deviceauth/usercode") {

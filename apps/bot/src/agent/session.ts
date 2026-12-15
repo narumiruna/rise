@@ -1,10 +1,10 @@
 import { DurableObject } from "cloudflare:workers"
-import type { AgentModel } from "@narumitw/rise-contracts"
 import { deliver, type Target } from "../telegram/delivery"
+import type { Snapshot } from "./models"
 import { openAgent } from "./pi"
 
 type State = { count: number; recent: number[] }
-type Input = { updateId: number; target: Target; text: string; model: AgentModel }
+type Input = { updateId: number; target: Target; text: string; model: Snapshot }
 type Job = { id: number; payload: string | null }
 
 export class ChatSession extends DurableObject {
@@ -71,11 +71,15 @@ export class ChatSession extends DurableObject {
     const { target, updateId, text } = input
     const token = this.env.BOT_TOKEN
     if (!token) throw new Error("Missing BOT_TOKEN")
-    const allowed = () => this.env.ACCESS.getByName("admin").allowed(target.chatId)
-    if (!(await allowed()) || this.#first()?.id !== id) return
-    const agent = await this.#open()
-    const answer = await agent.answer(updateId, text, input.model)
-    if (!(await allowed()) || this.#first()?.id !== id) return
+    const access = this.env.ACCESS.getByName("admin")
+    const permitted = await access.permitted(target.chatId, input.model)
+    if (this.#first()?.id !== id) return
+    let answer: string | undefined
+    if (permitted) {
+      const agent = await this.#open()
+      answer = await agent.answer(target.chatId, updateId, text, input.model)
+    }
+    if (!(await access.allowed(target.chatId)) || this.#first()?.id !== id) return
     await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
   }
 }

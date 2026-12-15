@@ -25,13 +25,13 @@ body {
   border-radius: 0.625rem;
   font-size: 1rem;
 }
-.admin-shell form .rt-Button:enabled {
+.admin-shell form .rt-Button[type="submit"]:enabled {
   background: var(--forest);
 }
-.admin-shell form .rt-Button:enabled:hover {
+.admin-shell form .rt-Button[type="submit"]:enabled:hover {
   background: var(--forest-dark);
 }
-.admin-shell :is(.chat-access, .agent-settings) {
+.admin-shell :is(.chat-access, .agent-panel) {
   max-inline-size: 66rem;
   padding: 1rem;
   border: 1px solid var(--surface-line);
