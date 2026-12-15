@@ -7,12 +7,25 @@ Rise is a Telegram assistant on Cloudflare Workers. The React/Radix admin page a
 The Worker queues approved questions so Telegram doesn't have to wait for the model to answer.
 
 ```mermaid
-flowchart LR
-    Telegram -->|Webhook| Worker
-    Web[Admin page] -->|Manage access and providers| Worker
-    Worker -->|Approved questions| Session[Chat session]
-    Session <-->|Pi Durable| Provider[Model provider]
-    Session -->|Reply| Telegram
+flowchart TB
+    Telegram <-->|Webhook / command reply| Worker[Rise Worker]
+    Admin[Admin page] -->|Admin API / bearer token| Worker
+
+    subgraph DOs[Durable Objects]
+        Access["ChatAccess (shared)"]
+        Session["ChatSession (per chat)"]
+    end
+    Worker -->|Check or update access| Access
+    Worker -->|Queue approved questions| Session
+    Access <-->|Login and refresh| OAuth[OAuth providers]
+    Access <-->|Policy check and credentials| Pi[Pi Durable]
+    Session <-->|Run agent on alarm| Pi
+    Session -->|sendMessage| Delivery[Telegram Bot API]
+
+    Pi <-->|Per-chat SQLite| History[(Chat history)]
+    Pi <-->|AI binding| AI[Workers AI]
+    Pi <-->|HTTPS| External[Pi providers]
+    Pi <-->|HTTPS| Custom[Approved custom endpoints]
 ```
 
 ### Project Structure
