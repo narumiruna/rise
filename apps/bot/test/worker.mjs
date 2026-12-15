@@ -489,7 +489,7 @@ test("external providers receive only their own credential and new context", asy
 })
 
 const codex = { provider: "openai-codex", modelId: "gpt-6.3-astra" }
-const encryption = { CODEX_ENCRYPTION_KEY: { type: "text", value: "ab".repeat(32) } }
+const encryption = { ENCRYPTION_KEY: { type: "text", value: "ab".repeat(32) } }
 
 async function connection(method = "GET", token = "test-admin") {
   const response = await worker.dispatchFetch("https://rise.test/api/agent/codex", {
