@@ -136,7 +136,7 @@
   "workers.copyFile": "{file} の内容をコピー",
   "workers.copied": "{file} の内容をコピーしました。",
   "workers.copyFailed": "{file} をコピーできませんでした。代わりにダウンロードしてください。",
-  "workers.secret": "このページを離れる前に、registration-token を同じフォルダーにダウンロードしてください。./workspace の外に保管し、他の人に渡さないでください。15 分間（{time} まで）に 1 回だけ使えます。",
+  "workers.secret": "このページを離れる前に、トークンをダウンロードまたはコピーし、同じフォルダーに registration-token という名前で保存してください。./workspace の外に保管し、他の人に渡さないでください。15 分間（{time} まで）に 1 回だけ使えます。",
   "workers.start": "同じフォルダーで Docker Compose を使って次のコマンドを実行してください。./workspace には共有するファイルだけを入れてください。このパネルを開いている間はワーカーの状態が自動で更新されます。",
   "workers.expired": "トークンの有効期限が切れました。未登録の場合はもう一度「ワーカーを追加」を選んでください。",
   "workers.empty": "登録済みのワーカーはまだありません。",

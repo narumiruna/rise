@@ -116,7 +116,7 @@ You cannot remove the last passkey while token access is off. Verify with a pass
 A worker runs on your own machine, such as a Mac mini. It connects to Rise over HTTPS and an outbound WebSocket. No inbound port, Docker socket, tunnel or NAS is needed. Chat and Cloudflare inference do not require a worker.
 
 1. Open **Worker Pools** on your deployed HTTPS site. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. Any available worker in a pool can receive a call. **Use separate pools for different workspaces**: Rise does not synchronize files or guarantee consecutive calls use the same machine.
-2. Create a private directory outside the repository. Use a unique directory name for each Compose project. Download `compose.yaml` and `worker.env` there, or select **Copy** next to each file and save its contents under the same filename. Check `RISE_URL` in `worker.env` before starting. Download `registration-token` into the same directory. This token is download-only and works once, for this pool only, for 15 minutes. Never use `ADMIN_TOKEN` on the worker.
+2. Create a private directory outside the repository. Use a unique directory name for each Compose project. Download `compose.yaml`, `worker.env`, and `registration-token` there, or select **Copy** next to each file and save its contents under the same filename. Check `RISE_URL` in `worker.env` before starting. Keep the registration token private. It works once, only for this pool, and expires after 15 minutes. Never use `ADMIN_TOKEN` on the worker.
 3. In that directory, run the following with Docker Compose v2 or later. The Compose file includes the worker code and uses the official Node.js image.
 
    ```sh

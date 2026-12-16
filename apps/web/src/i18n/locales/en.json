@@ -136,7 +136,7 @@
   "workers.copyFile": "Copy contents of {file}",
   "workers.copied": "Copied the contents of {file}.",
   "workers.copyFailed": "Couldn’t copy {file}. Download it instead.",
-  "workers.secret": "Download registration-token to the same folder before leaving this page. Keep it private and outside ./workspace. It works once for 15 minutes, until {time}.",
+  "workers.secret": "Before leaving this page, download or copy the token and save it as registration-token in the same folder. Keep it private and outside ./workspace. It works once for 15 minutes, until {time}.",
   "workers.start": "Run this in the same folder with Docker Compose. Only put files you want to share in ./workspace. Worker status updates automatically while this panel is open.",
   "workers.expired": "The token expired. If the worker hasn’t registered, select Add worker again.",
   "workers.empty": "No registered workers yet.",

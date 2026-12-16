@@ -60,12 +60,12 @@
   margin-block: 1rem 0.5rem;
 }
 .worker-file {
-  inline-size: min(100%, 16rem);
+  min-inline-size: min(100%, 16rem);
 }
 .worker-file > :first-child {
   flex-grow: 1;
 }
-@media (width <= 22rem) {
+@media (width <= 24rem) {
   .worker-file .rt-Button {
     gap: 0.25rem;
     padding-inline: 0.375rem;

@@ -136,7 +136,7 @@
   "workers.copyFile": "複製 {file} 的內容",
   "workers.copied": "已複製 {file} 的內容。",
   "workers.copyFailed": "無法複製 {file}，請改用下載。",
-  "workers.secret": "離開此頁前，請將 registration-token 下載到同一資料夾。請妥善保管，勿放入 ./workspace。權杖只能使用一次，15 分鐘後（{time}）失效。",
+  "workers.secret": "離開此頁前，請下載或複製權杖，並以 registration-token 為檔名儲存到同一資料夾。請妥善保管，勿放入 ./workspace。權杖只能使用一次，15 分鐘後（{time}）失效。",
   "workers.start": "請在同一資料夾用 Docker Compose 執行下列指令。只將要分享的檔案放入 ./workspace。此面板開啟時會自動更新工作節點狀態。",
   "workers.expired": "權杖已過期。若工作節點尚未註冊，請再次選取「新增工作節點」。",
   "workers.empty": "尚未註冊任何工作節點。",

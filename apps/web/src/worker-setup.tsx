@@ -50,6 +50,52 @@ export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; o
     }
   }
 
+  function fileGroup(
+    files: Record<string, () => string | undefined>,
+    variant: "outline" | "solid",
+  ) {
+    return (
+      <Flex gap="3" wrap="wrap" align="center">
+        {Object.entries(files).map(([file, getContent]) => {
+          function run(action: typeof download) {
+            const content = getContent()
+            if (content !== undefined) action(file, content)
+          }
+          return (
+            <Flex key={file} className="worker-file" gap="1" wrap="wrap">
+              <Button
+                type="button"
+                variant={variant}
+                aria-label={t("workers.downloadFile", { file })}
+                onClick={() => run(download)}
+              >
+                <DownloadIcon aria-hidden /> {file}
+              </Button>
+              <Button
+                type="button"
+                variant="soft"
+                aria-label={t("workers.copyFile", { file })}
+                onClick={() => run(copy)}
+              >
+                {result?.file === file && result.copied ? (
+                  <CheckIcon aria-hidden />
+                ) : (
+                  <CopyIcon aria-hidden />
+                )}
+                {t("workers.copy")}
+              </Button>
+            </Flex>
+          )
+        })}
+        <Text role="status" size="2" color={result?.copied ? "green" : "red"} highContrast>
+          {result &&
+            Object.hasOwn(files, result.file) &&
+            t(result.copied ? "workers.copied" : "workers.copyFailed", { file: result.file })}
+        </Text>
+      </Flex>
+    )
+  }
+
   return (
     <div className="worker-setup">
       <Heading as="h3" size="4" tabIndex={-1} ref={heading}>
@@ -58,49 +104,17 @@ export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; o
       <Text as="p" size="2">
         {t("workers.files")}
       </Text>
-      <Flex gap="3" wrap="wrap" align="center">
-        {Object.entries(setupFiles).map(([file, content]) => (
-          <Flex key={file} className="worker-file" gap="1" wrap="wrap">
-            <Button
-              type="button"
-              variant="outline"
-              aria-label={t("workers.downloadFile", { file })}
-              onClick={() => download(file, content())}
-            >
-              <DownloadIcon aria-hidden /> {file}
-            </Button>
-            <Button
-              type="button"
-              variant="soft"
-              aria-label={t("workers.copyFile", { file })}
-              onClick={() => copy(file, content())}
-            >
-              {result?.file === file && result.copied ? (
-                <CheckIcon aria-hidden />
-              ) : (
-                <CopyIcon aria-hidden />
-              )}
-              {t("workers.copy")}
-            </Button>
-          </Flex>
-        ))}
-        <Text role="status" size="2" color={result?.copied ? "green" : "red"} highContrast>
-          {result &&
-            t(result.copied ? "workers.copied" : "workers.copyFailed", { file: result.file })}
-        </Text>
-      </Flex>
+      {fileGroup(setupFiles, "outline")}
       <Text as="p" size="2">
         {t("workers.secret", { time: intl.formatTime(enrollment.expiresAt) })}
       </Text>
-      <Button
-        type="button"
-        aria-label={t("workers.downloadFile", { file: "registration-token" })}
-        onClick={() => {
-          if (Date.now() < enrollment.expiresAt) download("registration-token", enrollment.token)
-        }}
-      >
-        <DownloadIcon aria-hidden /> registration-token
-      </Button>
+      {fileGroup(
+        {
+          "registration-token": () =>
+            Date.now() < enrollment.expiresAt ? enrollment.token : undefined,
+        },
+        "solid",
+      )}
       <Text as="p" size="2">
         {t("workers.start")}
       </Text>
