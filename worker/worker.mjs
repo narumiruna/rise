@@ -8,7 +8,7 @@ const maxBytes = 64 * 1024
 const maxOutput = 16000
 const truncated = "\n[truncated]"
 
-export function settings(env) {
+export function settings(env, supportedTools = tools) {
   const url = new URL(env.RISE_URL)
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
   if (
@@ -20,7 +20,7 @@ export function settings(env) {
   const name = env.RISE_NAME ?? "mac-mini"
   const allowed = (env.RISE_TOOLS ?? "read,grep").split(",").map((tool) => tool.trim())
   const capacity = Number(env.RISE_CAPACITY ?? 1)
-  if (!name.trim() || name.length > 64 || allowed.some((tool) => !tools.includes(tool))) {
+  if (!name.trim() || name.length > 64 || allowed.some((tool) => !supportedTools.includes(tool))) {
     throw new Error("Invalid RISE_NAME or RISE_TOOLS")
   }
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 8) {
@@ -206,7 +206,7 @@ export async function session(config, credential, root = "/workspace") {
     if (Date.now() - lastPong >= 40000) closed.resolve()
     else send({ type: "ping" })
   }, 20000)
-  socket.onopen = () => send({ type: "hello", name, tools, capacity })
+  socket.onopen = () => send({ type: "hello", name, tools, capacity, perChat: config.perChat })
   socket.onerror = socket.onclose = () => closed.resolve()
   socket.onmessage = ({ data }) => {
     if (typeof data !== "string" || data.length > 500000) return closed.resolve()

@@ -134,7 +134,13 @@ test("worker setup localizes instructions without rendering the registration sec
     )
     assert.ok(markup.includes(catalog["workers.setup"].replace("{pool}", enrollment.pool)))
     assert.ok(!markup.includes(enrollment.token))
-    for (const filename of ["compose.yaml", "worker.env", "registration-token"]) {
+    assert.ok(markup.includes(catalog["workers.mode"]))
+    assert.ok(markup.includes(catalog["workers.local"]))
+    assert.ok(catalog["workers.mode"].includes("workerd"))
+    assert.ok(!catalog["workers.start"].includes("./workspace"))
+    assert.ok(markup.includes("Docker Compose"))
+    assert.ok(!markup.includes("compose.yaml"))
+    for (const filename of ["worker.env", "registration-token"]) {
       assert.ok(markup.includes(`${filename}</button>`))
       const download = catalog["workers.downloadFile"].replace("{file}", filename)
       const copy = catalog["workers.copyFile"].replace("{file}", filename)
@@ -142,7 +148,8 @@ test("worker setup localizes instructions without rendering the registration sec
       assert.ok(markup.includes(`aria-label="${copy}"`))
     }
     assert.ok(markup.includes('role="status"'))
-    assert.ok(markup.includes("mkdir -p workspace &amp;&amp; docker compose up -d"))
+    assert.ok(markup.includes("npm run worker:computer -- &quot;$HOME/rise-computer&quot;"))
+    assert.ok(!markup.includes("docker compose up"))
   }
 })
 

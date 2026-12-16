@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { computer } from "../../../worker/computer.mjs"
+import { workerEnv } from "../../../worker/environment.ts"
 import { enroll, session, settings } from "../../../worker/worker.mjs"
 
 export function toolCompletion({ role, content }) {
@@ -239,7 +240,10 @@ export function registerWorkerTests({
     await restart("worker-computer")
     const dir = await mkdtemp(join(tmpdir(), "rise-bridge-"))
     t.after(() => rm(dir, { recursive: true, force: true }))
-    const config = await computer((await runtime().ready).origin, dir)
+    const origin = (await runtime().ready).origin
+    const envFile = join(dir, "worker.env")
+    await writeFile(envFile, workerEnv(origin))
+    const config = await computer(dir)
     const token = join(dir, "registration-token")
     await writeFile(token, await issue("default"))
     const credential = await enroll(config.origin, join(dir, ".rise-credential"), token)
@@ -265,8 +269,23 @@ export function registerWorkerTests({
       requests.at(-1).tools.map((tool) => tool.function.name),
       ["read"],
     )
-    await api({ action: "revoke", id: worker.id })
+    await writeFile(
+      envFile,
+      `RISE_URL=${origin}\nRISE_NAME=reader\nRISE_TOOLS=read\nRISE_CAPACITY=2`,
+    )
+    const reader = session(await computer(dir), credential)
     assert.ok(await running)
+    for (let i = 0; i < 100 && (await api()).workers[0].name !== "reader"; i++) await wait(20)
+    const resumed = (await api()).workers[0]
+    assert.equal(resumed.name, "reader")
+    assert.deepEqual(resumed.tools, ["read"])
+    assert.equal(resumed.capacity, 2)
+    await send(319, 5, "test-tool:read")
+    assert.equal((await delivered(319, 5)).text, "Pi says edited file")
+    await send(319, 6, "test-tool:bash")
+    assert.match((await delivered(319, 6)).text, /unavailable/)
+    await api({ action: "revoke", id: worker.id })
+    assert.ok(await reader)
   })
 
   test("broker checks exact pool, tool, free capacity and current lease before returning to the original chat", async (t) => {

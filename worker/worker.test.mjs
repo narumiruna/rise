@@ -5,7 +5,8 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "no
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { test } from "node:test"
-import { compose } from "./compose.ts"
+import { fileURLToPath } from "node:url"
+import { createServer as createViteServer } from "vite"
 import { enroll, execute, session, settings } from "./worker.mjs"
 
 async function temporary(t) {
@@ -222,12 +223,41 @@ test("a session enforces leases, deadlines, capacity and cancellation", {
   await assert.rejects(stat(`${root}/new`), { code: "ENOENT" })
 })
 
-test("Compose embeds the worker with literal dollars and separate mounts", () => {
-  const yaml = compose(`const message = \`\${value} $HOME\`\n`)
-  assert.ok(yaml.includes(`      const message = \`$\${value} $$HOME\`\n`))
-  assert.match(yaml, /env_file: worker\.env/)
+test("Compose builds the same workerd bridge and mounts state, not a host workspace", async (t) => {
+  const vite = await createViteServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { compose } = await vite.ssrLoadModule("/worker/compose.ts")
+  const yaml = compose()
+  assert.match(yaml, /dockerfile_inline:/)
+  assert.match(yaml, /CMD \["node", "computer.mjs", "\/home\/node"\]/)
+  const dockerfile = yaml.replace(/^ {8}/gm, "")
+  assert.ok(dockerfile.includes("storage=$${storage}"))
+  for (const path of [
+    "computer.mjs",
+    "computer/config.capnp",
+    "computer/workspace.mjs",
+    "environment.ts",
+    "worker.mjs",
+  ]) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8")
+    assert.ok(
+      dockerfile.includes(
+        `COPY <<'RISE_FILE' ${path}\n${source.trimEnd().replaceAll("$", "$$$$")}\nRISE_FILE`,
+      ),
+      path,
+    )
+  }
+  assert.match(yaml, /USER node/)
+  assert.match(yaml, /read_only: true/)
   assert.match(yaml, /state:\/home\/node/)
-  assert.match(yaml, /source: \.\/workspace/)
-  assert.match(yaml, /file: \.\/registration-token/)
-  assert.doesNotMatch(yaml, /ports:|docker\.sock/)
+  for (const file of ["worker.env", "registration-token"]) {
+    assert.ok(yaml.includes(`target: /home/node/${file}`))
+    assert.ok(yaml.includes(`file: ./${file}`))
+  }
+  assert.doesNotMatch(yaml, /type: bind|\.\/workspace|ports:|docker\.sock/)
 })

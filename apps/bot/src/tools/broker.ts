@@ -13,7 +13,7 @@ type WorkerRow = {
   capacity: number
   lastSeen: number | null
 }
-type Session = { id: string; connection: string; ready: boolean }
+type Session = { id: string; connection: string; ready: boolean; perChat?: boolean }
 type Action = Exclude<WorkerAction, { action: "grant" }>
 
 function secret(prefix: string) {
@@ -195,7 +195,7 @@ export class ToolBroker extends DurableObject {
         Date.now(),
         id,
       )
-      ws.serializeAttachment({ ...session, ready: true })
+      ws.serializeAttachment({ ...session, ready: true, perChat: msg.perChat === true })
       return ws.send(JSON.stringify({ type: "ready" }))
     }
     if (msg?.type === "ping") ws.send(JSON.stringify({ type: "pong" }))
@@ -242,7 +242,10 @@ export class ToolBroker extends DurableObject {
     )
     // Derive a stable workspace key without sending the Telegram chat ID to the worker.
     const workspace =
-      worker?.tools.includes("bash") || worker?.tools.includes("edit")
+      worker &&
+      (this.#socket(worker.id)?.deserializeAttachment()?.perChat ||
+        worker.tools.includes("bash") ||
+        worker.tools.includes("edit"))
         ? this.env.CHATS.idFromName(`workspace:${worker.id}:${chatId}`).toString()
         : undefined
     const result = this.#jobs.assign(call, worker?.id, workspace)

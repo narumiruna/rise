@@ -113,52 +113,65 @@ You cannot remove the last passkey while token access is off. Verify with a pass
 
 ### Self-hosted file tools
 
-A worker runs on your own machine, such as a Mac mini. It connects to Rise over HTTPS and an outbound WebSocket. No inbound port, Docker socket, tunnel or NAS is needed. Chat and Cloudflare inference do not require a worker.
+Both **Local Node.js** and **Docker Compose** run [Cloudflare Computer](https://github.com/cloudflare/computer) in a local `workerd` process. Each chat has a separate virtual `/workspace` backed by a SQLite Durable Object. Neither option mounts a host workspace. The Node.js bridge connects to Rise over HTTPS and an outbound WebSocket. No inbound port or Docker socket is needed. Chat and Cloudflare inference do not require a worker.
 
-1. Open **Worker Pools** on your deployed HTTPS site. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. Any available worker in a pool can receive a call. **Use separate pools for different workspaces**: Rise does not synchronize files or guarantee consecutive calls use the same machine.
-2. Create a private directory outside the repository. Use a unique directory name for each Compose project. Download `compose.yaml`, `worker.env`, and `registration-token` there, or select **Copy** next to each file and save its contents under the same filename. Check `RISE_URL` in `worker.env` before starting. Keep the registration token private. It works once, only for this pool, and expires after 15 minutes. Never use `ADMIN_TOKEN` on the worker.
-3. In that directory, run the following with Docker Compose v2 or later. The Compose file includes the worker code and uses the official Node.js image.
+1. On your deployed HTTPS site, open **Worker Pools**. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. **Use one worker per pool** for consistent storage. Any available worker can receive a call, and Rise does not synchronize files across workers.
+2. Choose how to run workerd. Create a new private directory outside the repository for each registration. Download the files listed below for your option, or select **Copy** and save each file with its original name.
+3. Check that `RISE_URL` in `worker.env` is the HTTPS origin of your Rise site. Keep `registration-token` private. It works once for this pool and expires after 15 minutes. Never use `ADMIN_TOKEN` on a worker.
 
-   ```sh
-   mkdir -p workspace
-   docker compose up -d
-   docker compose logs --tail 20 worker
-   ```
+#### Local Node.js
 
-4. Check for **Online** in **Worker Pools**. The container runs as UID 1000. It needs read access to the token and workspace and permission to traverse directories. On macOS, allow Docker to share this directory. Keep the machine awake and Docker running.
-5. In **Chat Management**, select **Tools** for an approved, active private chat. Choose the pool for `read` and select **Save**. Tools are disabled by default. Each permission change starts a new conversation. Revoking a chat removes its grants.
-6. Put a non-sensitive `note.txt` in `workspace/`. Ask a tool-capable model to read `note.txt`. Check **Worker Pools → Recent jobs** for the outcome. Stop the worker with `docker compose stop`, confirm that new calls are unavailable, then run `docker compose up -d` again. The same worker ID should reconnect.
+On macOS or Linux, save `worker.env` and `registration-token` in your private directory, for example `$HOME/rise-computer`. With Node.js 26 or later, run these commands at the Rise repository root and leave the bridge running:
 
-Use only a dedicated directory containing files you intend to share. Do not mount a home directory, credentials, nested shares or files controlled by untrusted local processes. The worker excludes hidden paths, links and some common secret filenames, but does **not** redact file contents. In a group, all participants who can address the bot can use the granted tools.
+```sh
+npm ci
+npm run worker:computer -- "$HOME/rise-computer"
+```
 
-**Docker worker settings:** Edit `worker.env` and run `docker compose up -d` again. `RISE_NAME` defaults to `mac-mini`; `RISE_CAPACITY` allows 1–8 concurrent jobs (default 1). `RISE_TOOLS=read,grep` permits text reads and literal searches. To create files, set `RISE_TOOLS=read,grep,write`, allow the container to write to the destination directory and grant `write` separately in Rise. It cannot overwrite a file or create missing directories. Docker workers do not support `bash` or `edit`.
+Restart the bridge after editing `worker.env`. The original command with a URL before the directory still works. If `worker.env` exists, its URL must match the command URL. Keep your existing directory and credential. Nodes with the original shared storage layout queue jobs across all chats to avoid concurrent access to the same SQLite database.
 
-Paths are relative to `/workspace` (`./workspace` on the host). Files must be UTF-8 text up to 64 KiB. `grep` accepts a single-line query up to 256 characters; use `.` for the workspace root. It scans at most 1,000 entries, 16 levels and 4 MiB. Tool output is limited to 16,000 UTF-16 code units.
+#### Docker Compose
 
-**Recovery:** The worker stores its credential in the Compose `state` volume. Do not share or delete it during normal restarts. Keep the token file in place for Compose even after use. If registration expires, replace the token file and recreate the container. If a credential is lost or compromised, select **Delete worker** in **Worker Pools** and stop the old project. Register in a new project with a new token. Deleting a worker disconnects it and revokes its credential. It does not delete local files or disable other workers in the pool.
+Save `compose.yaml`, `worker.env` and `registration-token` in the same private directory. Use a unique Compose project name for each worker. With Docker Compose 2.17 or later and BuildKit, run:
+
+```sh
+docker compose up -d
+docker compose logs --tail 20 worker
+```
+
+The first start builds the image from the embedded Dockerfile and downloads dependencies from npm. No checkout or local Node.js installation is needed. The container runs as UID 1000 and must be able to read the two read-only files, `worker.env` and `registration-token`. Keep both in place. After editing `worker.env`, run `docker compose up -d --force-recreate`.
+
+The named `state` volume holds the credential and chat workspaces. Recreating the container preserves them. **Do not run `docker compose down -v` unless you intend to erase this data.**
+
+**Upgrading from the host-directory worker:** Keep the same Compose project and `state` volume. Replace `compose.yaml` and update `worker.env` to use only the tools listed below. Remove any separate `grep` grant. Run `docker compose up -d --build`. Rise does not mount, import or delete the old `./workspace` directory.
+
+#### Tools and storage
+
+Both options use the same defaults in `worker.env`:
+
+```dotenv
+RISE_URL=https://rise.example.com
+RISE_NAME=workerd
+RISE_TOOLS=bash,read,write,edit
+RISE_CAPACITY=1
+```
+
+`RISE_CAPACITY` accepts 1–8 concurrent jobs. Jobs for the same chat run one at a time. Remove tools from `RISE_TOOLS` to restrict the worker. For example, `RISE_TOOLS=read` makes it read-only. The virtual shell can run `grep`, but workerd does not provide a separate `grep` tool.
+
+1. Check for **Online** in **Worker Pools**. In **Chat Management → Tools**, grant a trusted private chat only the tools it needs for this pool. No chat gains access automatically. Each permission change starts a new conversation. Revoking a chat removes its grants.
+2. To test all four tools, ask the bot to create `note.txt` with `write`, replace a unique string with `edit`, then run `cat note.txt` with `bash`. Restart the worker and ask it to use `read` to verify the contents. Check **Recent jobs** for each outcome.
+
+**A bash grant alone allows reading, changing and deleting files** in that chat's virtual workspace. The experimental shell uses `just-bash` in a Dynamic Worker with outbound network access disabled. It cannot run host programs or native binaries. This is not an OS sandbox for untrusted tenants. In a group, all participants who can address the bot can use the granted tools.
+
+The file tools use paths relative to `/workspace` and accept UTF-8 text up to 64 KiB. `write` only creates files. `edit` requires exactly one match and can disclose file contents. Tool output is limited to 16,000 UTF-16 code units.
+
+The bridge keeps `.rise-credential` outside the virtual filesystem. Durable Object files in `.rise-computers/` survive restarts, chat resets and permission changes. Use disposable data and monitor disk space. If a credential is lost or compromised, select **Delete worker** in **Worker Pools**, stop the old worker and register a new one in a new directory or Compose project. Revoking the worker disconnects it but does not erase local data.
+
+#### Pools and jobs
 
 **Delete a pool:** In **Chat Management**, remove any tool permissions that refer to the pool. In **Worker Pools**, delete its workers, then select **Delete pool** and confirm. Unused registration tokens for that pool stop working, even if you create a pool with the same name.
 
-The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, delete workers, stop Compose and preserve the Durable Object storage.
-
-#### Local workerd trial
-
-Use this option **instead of Docker** to try [Cloudflare Computer](https://github.com/cloudflare/computer) on macOS or Linux. Each chat gets a separate SQLite-backed Durable Object on this machine. Its virtual `/workspace` does not mount the host's files or import an existing Docker workspace.
-
-1. Use Node.js 26 or later. Run `npm ci` at the repository root. Create a private directory outside the repository, for example `mkdir -m 700 "$HOME/rise-computer"`.
-2. In **Worker Pools**, create a separate pool and select **Add worker**. Save only `registration-token` in the new directory. Use just one workerd node in this pool so calls reach the same local storage.
-3. From the repository root, start the bridge and leave it running. Replace the URL with the origin of your Rise deployment.
-
-   ```sh
-   npm run worker:computer -- https://rise.example.com "$HOME/rise-computer"
-   ```
-
-4. Check that **workerd** is online. In **Chat Management → Tools**, explicitly grant a trusted private chat `bash`, `read`, `write` and `edit` for this pool. Save each grant. No chat gains access automatically.
-5. Ask the bot to create `note.txt` with `write`, replace a unique string with `edit`, then run `cat note.txt` with `bash`. Restart the bridge with the same command and ask it to use `read` to verify the contents. Check **Recent jobs** for each outcome.
-
-The experimental shell uses `just-bash` in a Dynamic Worker with outbound network access disabled. It cannot run host programs or native binaries. **A bash grant alone allows reading, changing and deleting files** in that chat's virtual workspace. This trial is not an OS sandbox for untrusted tenants. Use disposable data and monitor local disk space. The separate `write` tool only creates files. The `edit` tool requires exactly one match. Granting `edit` can also disclose file contents.
-
-The Node.js bridge keeps the credential in `.rise-credential` outside the virtual filesystem. It runs one job at a time in a fresh local `workerd` process. The Durable Object files in `.rise-computers/` survive restarts, chat resets and permission changes. Revoking the worker does not erase them. Keep the directory private and use a new directory for each registration.
+The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, delete workers, stop the workers and preserve the Durable Object storage.
 
 ### Credentials and Device Login
 

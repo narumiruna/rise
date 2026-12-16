@@ -1,22 +1,15 @@
 import type { WorkerSettings } from "@narumitw/rise-contracts"
 import { CheckIcon, CopyIcon, DownloadIcon } from "@radix-ui/react-icons"
 import { Button, Flex, Heading, Text } from "@radix-ui/themes"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useIntl } from "react-intl"
 import { compose } from "../../../worker/compose"
-import source from "../../../worker/worker.mjs?raw"
+import { workerEnv } from "../../../worker/environment"
 import { useMessage } from "./i18n"
 
-export type Enrollment = NonNullable<WorkerSettings["registration"]> & { pool: string }
+type WorkerMode = "local" | "docker"
 
-const setupFiles = {
-  "compose.yaml": () => compose(source),
-  "worker.env": () => `RISE_URL=${location.origin}
-RISE_NAME=mac-mini
-RISE_TOOLS=read,grep
-RISE_CAPACITY=1
-`,
-}
+export type Enrollment = NonNullable<WorkerSettings["registration"]> & { pool: string }
 
 function download(name: string, content: string) {
   const link = document.createElement("a")
@@ -28,12 +21,57 @@ function download(name: string, content: string) {
 
 export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; onClose(): void }) {
   const t = useMessage()
-  const intl = useIntl()
+  const group = useId()
   const heading = useRef<HTMLHeadingElement>(null)
-  const [result, setResult] = useState<{ file: string; copied: boolean }>()
+  const [mode, setMode] = useState<WorkerMode>("local")
   useEffect(() => {
     heading.current?.focus()
   }, [])
+
+  return (
+    <div className="worker-setup">
+      <Heading as="h3" size="4" tabIndex={-1} ref={heading}>
+        {t("workers.setup", { pool: enrollment.pool })}
+      </Heading>
+      <fieldset className="worker-mode">
+        <legend>{t("workers.mode")}</legend>
+        <Flex gapX="4" wrap="wrap">
+          <label>
+            <input
+              type="radio"
+              name={group}
+              checked={mode === "local"}
+              onChange={() => setMode("local")}
+            />
+            {t("workers.local")}
+          </label>
+          <label>
+            <input
+              type="radio"
+              name={group}
+              checked={mode === "docker"}
+              onChange={() => setMode("docker")}
+            />
+            Docker Compose
+          </label>
+        </Flex>
+      </fieldset>
+      <SetupFiles key={mode} mode={mode} enrollment={enrollment} />
+      <Flex justify="end">
+        <Button type="button" variant="outline" onClick={onClose}>
+          {t("common.close")}
+        </Button>
+      </Flex>
+    </div>
+  )
+}
+
+function SetupFiles({ mode, enrollment }: { mode: WorkerMode; enrollment: Enrollment }) {
+  const t = useMessage()
+  const intl = useIntl()
+  const docker = mode === "docker"
+  const envFile = { "worker.env": () => workerEnv(location.origin) }
+  const [result, setResult] = useState<{ file: string; copied: boolean }>()
   useEffect(() => {
     if (!result) return
     const timer = window.setTimeout(() => setResult(undefined), 4000)
@@ -97,14 +135,11 @@ export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; o
   }
 
   return (
-    <div className="worker-setup">
-      <Heading as="h3" size="4" tabIndex={-1} ref={heading}>
-        {t("workers.setup", { pool: enrollment.pool })}
-      </Heading>
+    <>
       <Text as="p" size="2">
-        {t("workers.files")}
+        {t(docker ? "workers.files" : "workers.workerdFiles")}
       </Text>
-      {fileGroup(setupFiles, "outline")}
+      {fileGroup(docker ? { "compose.yaml": compose, ...envFile } : envFile, "outline")}
       <Text as="p" size="2">
         {t("workers.secret", { time: intl.formatTime(enrollment.expiresAt) })}
       </Text>
@@ -116,14 +151,11 @@ export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; o
         "solid",
       )}
       <Text as="p" size="2">
-        {t("workers.start")}
+        {t(docker ? "workers.start" : "workers.workerdStart")}
       </Text>
-      <code>mkdir -p workspace &amp;&amp; docker compose up -d</code>
-      <Flex justify="end">
-        <Button type="button" variant="outline" onClick={onClose}>
-          {t("common.close")}
-        </Button>
-      </Flex>
-    </div>
+      <code>
+        {docker ? "docker compose up -d" : 'npm run worker:computer -- "$HOME/rise-computer"'}
+      </code>
+    </>
   )
 }

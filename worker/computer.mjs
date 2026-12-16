@@ -1,16 +1,18 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { copyFile, mkdir, mkdtempDisposable, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { copyFile, mkdir, mkdtempDisposable, readFile, writeFile } from "node:fs/promises"
 import { request } from "node:http"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { json } from "node:stream/consumers"
 import { fileURLToPath } from "node:url"
+import { parseEnv } from "node:util"
+import { locks } from "node:worker_threads"
 import { build } from "esbuild"
 import workerd from "workerd"
+import { workerDefaults } from "./environment.ts"
 import { connect, enroll, settings, ToolError, UnknownWrite } from "./worker.mjs"
-
-const tools = ["bash", "read", "write", "edit"]
 
 // A single-use process lets a cancelled job stop even a non-yielding shell.
 // Only the DO storage survives. The bridge alone holds the Rise credential.
@@ -59,10 +61,24 @@ async function run(bundle, storage, job, signal) {
   }
 }
 
-export async function computer(origin, directory) {
-  const config = settings({ RISE_URL: origin, RISE_NAME: "workerd" })
+async function readSettings(directory, legacyOrigin) {
+  const env = await readFile(join(directory, "worker.env"), "utf8").then(parseEnv, (error) => {
+    if (error.code === "ENOENT" && legacyOrigin) return { RISE_URL: legacyOrigin }
+    throw error
+  })
+  if (!env.RISE_URL) throw new Error("Set RISE_URL in worker.env")
+  const config = settings({ ...workerDefaults, ...env }, workerDefaults.RISE_TOOLS.split(","))
+  if (legacyOrigin && settings({ RISE_URL: legacyOrigin }).origin !== config.origin)
+    throw new Error("The command URL does not match RISE_URL in worker.env")
+  return config
+}
+
+export async function computer(originOrDirectory, legacyDirectory) {
+  const directory = legacyDirectory ?? originOrDirectory
+  const config = await readSettings(directory, legacyDirectory ? originOrDirectory : undefined)
   const storage = resolve(directory, ".rise-computers")
-  await mkdir(storage, { recursive: true, mode: 0o700 })
+  // Older nodes share one workerd metadata database. Keep their files in place.
+  const sharedStorage = existsSync(join(storage, "rise-computers"))
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL("./computer/workspace.mjs", import.meta.url))],
     bundle: true,
@@ -74,19 +90,24 @@ export async function computer(origin, directory) {
   })
   return {
     ...config,
-    tools,
+    perChat: true,
     async execute({ tool, args, workspace }, signal) {
       if (
-        !tools.includes(tool) ||
+        !config.tools.includes(tool) ||
         typeof workspace !== "string" ||
         !/^[a-f0-9]{64}$/.test(workspace)
       )
         throw new ToolError("Invalid tool or workspace")
       const job = { workspace, tool, args }
-      const result = await run(bundle.outputFiles[0].contents, storage, job, signal).catch(() => {
-        if (tool !== "read") throw new UnknownWrite()
-        throw new ToolError("Computer unavailable")
-      })
+      // A workerd process needs exclusive access to its storage, even across different DOs.
+      const disk = sharedStorage ? storage : join(storage, workspace)
+      await mkdir(disk, { recursive: true, mode: 0o700 })
+      const result = await locks.request(disk, { signal }, () =>
+        run(bundle.outputFiles[0].contents, disk, job, signal).catch(() => {
+          if (tool !== "read") throw new UnknownWrite()
+          throw new ToolError("Computer unavailable")
+        }),
+      )
       if (!result.ok) throw new ToolError(result.output)
       return result.output
     },
@@ -94,10 +115,11 @@ export async function computer(origin, directory) {
 }
 
 if (import.meta.main) {
-  const [, , origin, directory] = process.argv
-  if (!origin || !directory)
-    throw new Error("Usage: npm run worker:computer -- <RISE_URL> <private-directory>")
-  const config = await computer(origin, directory)
+  const args = process.argv.slice(2)
+  if (args.length < 1 || args.length > 2)
+    throw new Error("Usage: npm run worker:computer -- <private-directory>")
+  const directory = args.at(-1)
+  const config = await computer(...args)
   const credential = await enroll(
     config.origin,
     join(directory, ".rise-credential"),
