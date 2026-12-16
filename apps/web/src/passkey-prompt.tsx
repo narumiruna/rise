@@ -2,6 +2,7 @@ import { ArrowRightIcon, Cross1Icon } from "@radix-ui/react-icons"
 import { Button, Heading, IconButton, Text } from "@radix-ui/themes"
 import { useEffect, useState } from "react"
 import { auth } from "./auth"
+import { useMessage } from "./i18n"
 import { PasskeyIcon } from "./security-icons"
 import "./passkey-prompt.css"
 
@@ -16,6 +17,7 @@ export function PasskeyPrompt({
   onExpired(): void
   onSettings(): void
 }) {
+  const t = useMessage()
   // Keep the displayed prompt until dismissal or navigation, even after acknowledgement.
   const [visible, setVisible] = useState(initial)
   useEffect(() => {
@@ -41,19 +43,19 @@ export function PasskeyPrompt({
       </span>
       <div>
         <Heading as="h2" size="3">
-          下次登入不用再輸入管理金鑰
+          {t("prompt.title")}
         </Heading>
         <Text as="p" size="2">
-          建立通行金鑰，改用指紋、臉部辨識或 PIN 碼登入。
+          {t("prompt.description")}
         </Text>
       </div>
       <Button type="button" variant="outline" onClick={onSettings}>
-        前往安全設定 <ArrowRightIcon aria-hidden />
+        {t("prompt.settings")} <ArrowRightIcon aria-hidden />
       </Button>
       <IconButton
         type="button"
         variant="ghost"
-        aria-label="關閉通行金鑰提示"
+        aria-label={t("prompt.dismiss")}
         onClick={() => {
           setVisible(false)
           document.getElementById("access-id-input")?.focus()

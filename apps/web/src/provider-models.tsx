@@ -9,6 +9,8 @@ import {
 } from "@radix-ui/react-icons"
 import { Badge, Button, Flex, Text } from "@radix-ui/themes"
 import { useRef, useState } from "react"
+import { useIntl } from "react-intl"
+import { useMessage } from "./i18n"
 import { levelName, sameModel } from "./model-policy"
 
 function Catalog({
@@ -22,6 +24,8 @@ function Catalog({
   disabled: boolean
   onChange(items: AgentModel[]): void
 }) {
+  const t = useMessage()
+  const intl = useIntl()
   const container = useRef<HTMLDivElement>(null)
   const [modelId, setModelId] = useState("")
   const [filtering, setFiltering] = useState(false)
@@ -46,19 +50,19 @@ function Catalog({
         autoHighlight
       >
         <div>
-          <label htmlFor="catalog-model">供應商模型</label>
+          <label htmlFor="catalog-model">{t("models.providerModels")}</label>
           <Combobox.InputGroup className="model-combo">
             <MagnifyingGlassIcon aria-hidden />
             <Combobox.Input
               id="catalog-model"
-              placeholder="搜尋模型名稱或 ID"
+              placeholder={t("models.searchPlaceholder")}
               autoCapitalize="none"
               spellCheck={false}
             />
-            <Combobox.Clear aria-label="清除模型選擇">
+            <Combobox.Clear aria-label={t("models.clearSelection")}>
               <Cross2Icon aria-hidden />
             </Combobox.Clear>
-            <Combobox.Trigger aria-label="顯示模型清單">
+            <Combobox.Trigger aria-label={t("models.showList")}>
               <ChevronDownIcon aria-hidden />
             </Combobox.Trigger>
           </Combobox.InputGroup>
@@ -66,8 +70,8 @@ function Catalog({
         <Combobox.Portal container={container}>
           <Combobox.Positioner sideOffset={5} className="model-menu">
             <Combobox.Popup className="model-popup">
-              <Combobox.Empty className="model-empty">找不到符合的模型</Combobox.Empty>
-              <Combobox.List aria-label="供應商模型">
+              <Combobox.Empty className="model-empty">{t("models.noMatches")}</Combobox.Empty>
+              <Combobox.List aria-label={t("models.providerModels")}>
                 {(model: AgentProvider["models"][number]) => (
                   <Combobox.Item key={model.id} value={model} className="model-option">
                     <span>
@@ -86,11 +90,15 @@ function Catalog({
       </Combobox.Root>
       <Text as="p" size="2" color="gray" role="status">
         {!provider.source
-          ? "請先連線，再加入允許清單。"
+          ? t("models.connectFirst")
           : choice &&
             (added
-              ? "已在允許清單中。"
-              : `支援的推理等級：${choice.thinkingLevels.map(levelName).join("、")}`)}
+              ? t("models.alreadyAllowed")
+              : t("models.supportedLevels", {
+                  levels: intl.formatList(
+                    choice.thinkingLevels.map((level) => levelName(level, t)),
+                  ),
+                }))}
       </Text>
       <Flex gap="2" wrap="wrap">
         <Button
@@ -100,7 +108,7 @@ function Catalog({
           onClick={() => onChange([...allowed, item])}
         >
           <PlusIcon aria-hidden />
-          加入允許清單
+          {t("models.addToAllowlist")}
         </Button>
       </Flex>
     </div>
@@ -120,6 +128,7 @@ export function ProviderModels({
   disabled: boolean
   onChange(items: AgentModel[]): void
 }) {
+  const t = useMessage()
   const { current, allowed } = policy
   const catalog = provider?.models ?? []
   const connected = provider?.source && !provider.unavailable
@@ -134,12 +143,12 @@ export function ProviderModels({
     <>
       {!provider && (
         <Text as="p" color="orange" highContrast size="2">
-          找不到供應商，請移除失效的模型。
+          {t("models.removeInvalid")}
         </Text>
       )}
       {connected && !catalog.length && (
         <Text as="p" size="2">
-          請先在供應商設定中新增模型 ID 並儲存。
+          {t("models.addModelIds")}
         </Text>
       )}
       {ids.size > 0 && (
@@ -163,14 +172,14 @@ export function ProviderModels({
                 />
                 <span title={modelId}>
                   {model?.name ?? modelId}
-                  {!model && <small>找不到模型</small>}
+                  {!model && <small>{t("models.notFound")}</small>}
                   {model &&
                     model.name !== modelId &&
                     (!short || catalog.some((m) => m.name === model.name && m.id !== modelId)) && (
                       <small>{modelId}</small>
                     )}
                 </span>
-                {selected && <Badge color="green">已選取</Badge>}
+                {selected && <Badge color="green">{t("models.selected")}</Badge>}
               </label>
             )
           })}
@@ -178,7 +187,7 @@ export function ProviderModels({
       )}
       {provider && !provider.unavailable && catalog.length > 0 && (
         <details open={!short && !!connected}>
-          <summary>搜尋模型（{catalog.length}）</summary>
+          <summary>{t("models.searchCount", { count: catalog.length })}</summary>
           <Catalog provider={provider} allowed={allowed} disabled={disabled} onChange={onChange} />
         </details>
       )}

@@ -16,13 +16,12 @@ import {
   shouldRefresh,
 } from "./auth"
 import { ChatAccess } from "./chat-access"
+import { LocaleProvider, type MessageId, type Notice, useMessage } from "./i18n"
 import { SideNavigation, securityPage, usePage } from "./navigation"
 import { PasskeyPrompt } from "./passkey-prompt"
 import { SecuritySettings } from "./security-settings"
 import { SessionScreen, type SignedOut } from "./session-screen"
 import "./styles.css"
-
-const pollError = "無法取得授權狀態，將自動重試。"
 
 function App() {
   const [screen, setScreen] = useState<Dashboard | SignedOut>({})
@@ -41,6 +40,7 @@ function App() {
 }
 
 function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut): void }) {
+  const t = useMessage()
   const { page, setPage } = usePage()
   const [access, setAccess] = useState(initial.access)
   const [chats, setChats] = useState(initial.chats)
@@ -50,8 +50,8 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
   const onExpired = useCallback(() => onExit({ message: expired }), [onExit])
   const [noticePage, setNoticePage] = useState(page)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
-  const [status, setStatus] = useState("")
+  const [error, setError] = useState<MessageId>()
+  const [status, setStatus] = useState<Notice>()
 
   useEffect(() => {
     if (busy) return
@@ -72,14 +72,14 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
         if (signal.aborted) return
         setAgent(refreshed)
         if (page.id === "Model Providers") {
-          setError((message) => (message === pollError ? "" : message))
+          setError((message) => (message === "providers.pollError" ? undefined : message))
           if (!refreshed.login || refreshed.login.state === "failed") {
             const item = refreshed.providers.find((p) => p.id === provider)
             setNoticePage(page)
             setStatus(
               item?.source === "oauth"
-                ? `${item.name} 已完成授權。`
-                : "授權已結束，尚未連線。請重新登入供應商。",
+                ? { id: "providers.connected", values: { name: item.name } }
+                : "providers.ended",
             )
           }
         }
@@ -91,7 +91,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
         }
         if (page.id === "Model Providers") {
           setNoticePage(page)
-          setError(pollError)
+          setError("providers.pollError")
         }
         timer = window.setTimeout(poll, 4000)
       }
@@ -103,7 +103,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
     }
   }, [agent, busy, page, onExpired])
 
-  function applyAccess(next: AdminStatus, message?: string) {
+  function applyAccess(next: AdminStatus, message?: MessageId) {
     if (!next.session) {
       onExit({ status: next, message })
       return
@@ -112,22 +112,22 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
     setAccess({ tokenEnabled: next.tokenEnabled, session: next.session })
   }
 
-  function updateAccess(action: () => Promise<AdminStatus>, message?: string) {
+  function updateAccess(action: () => Promise<AdminStatus>, message?: MessageId) {
     return run(async () => {
       const next = await action()
-      applyAccess(next, message ? "已移除目前登入的通行金鑰，請重新登入。" : undefined)
+      applyAccess(next, message ? "auth.removedCurrent" : undefined)
       return message
     }, true)
   }
 
-  async function run(action: () => Promise<string | undefined>, security = false) {
+  async function run(action: () => Promise<Notice | undefined>, security = false) {
     if (busy) return false
     setBusy(true)
     setNoticePage(page)
-    setError("")
-    setStatus("")
+    setError(undefined)
+    setStatus(undefined)
     try {
-      setStatus((await action()) ?? "")
+      setStatus(await action())
       return true
     } catch (err) {
       if (err instanceof Response && err.status === 401) {
@@ -143,13 +143,13 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
           }
         }
       } else if (err instanceof Response && err.status === 400 && page.id === "Model Providers") {
-        setError("設定無效。請檢查供應商、端點、模型與推理等級。")
+        setError("providers.invalid")
       } else if (err instanceof Response && err.status === 409 && page.id === "Model Providers") {
-        setError("設定衝突。請確認連線狀態與允許清單，再試一次。")
+        setError("providers.conflict")
       } else if (err instanceof Response && err.status === 502 && page.id === "Model Providers") {
-        setError("無法探索模型。請確認端點與連線，或手動輸入模型 ID。")
+        setError("providers.discoveryFailed")
       } else {
-        setError("無法完成操作，請稍後再試。")
+        setError("admin.failed")
       }
       return false
     } finally {
@@ -158,15 +158,16 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
   }
 
   const active = page.id === "Model Providers"
+  const statusText = typeof status === "object" ? t(status.id, status.values) : status && t(status)
   const notice = (
     <div className={active ? "agent-notice" : "admin-notice"}>
       {noticePage === page && error && (
         <Text as="p" role="alert" color="red" highContrast>
-          {error}
+          {t(error)}
         </Text>
       )}
       <Text as="p" role="status" size="2" color="green" highContrast>
-        {noticePage === page && !error && (busy ? "處理中…" : status)}
+        {noticePage === page && !error && (busy ? t("common.processing") : statusText)}
       </Text>
     </div>
   )
@@ -180,7 +181,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
       />
       <main aria-busy={busy} className={active ? "settings-page" : undefined}>
         <Heading as="h1" id="page-heading" tabIndex={-1}>
-          {page.title}
+          {t(page.titleId)}
         </Heading>
         {!active && notice}
         {page === securityPage && (
@@ -207,7 +208,10 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
                 if (!configured || provider.credentialUnreadable) {
                   setAgent(await request<AgentSettings>("/api/agent"))
                 }
-                return `${provider.name}：${configured ? "本機已設定" : "本機未設定或憑證無法使用"}。未驗證帳號權限或額度。`
+                return {
+                  id: configured ? "providers.configured" : "providers.unconfigured",
+                  values: { name: provider.name },
+                }
               })
             }
             onDiscover={({ id, endpoint }, receive) =>
@@ -217,7 +221,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
                   { id, endpoint },
                 )
                 receive(modelIds)
-                return `找到 ${modelIds.length} 個模型。選取後請儲存供應商。`
+                return { id: "providers.found", values: { count: modelIds.length } }
               })
             }
             onSave={(policy) =>
@@ -227,7 +231,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
                   body: JSON.stringify(policy),
                 })
                 setAgent(agent)
-                return "已儲存允許清單、Bot 模型與推理等級。"
+                return "providers.saved"
               })
             }
           />
@@ -250,7 +254,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
             onChange={(change) =>
               run(async () => {
                 setChats(await post<Chat[]>("/api/chats", change))
-                return `已更新聊天室 ${change.id} 的權限。`
+                return { id: "admin.chatUpdated", values: { id: String(change.id) } }
               })
             }
           />
@@ -264,6 +268,8 @@ const root = document.getElementById("root")
 if (root)
   createRoot(root).render(
     <Theme appearance="light" accentColor="teal" grayColor="sand" radius="small">
-      <App />
+      <LocaleProvider>
+        <App />
+      </LocaleProvider>
     </Theme>,
   )

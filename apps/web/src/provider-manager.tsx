@@ -15,6 +15,7 @@ import { Badge, Button, Dialog, Flex, IconButton, Text, TextField } from "@radix
 import { type ReactNode, useState } from "react"
 import type { ProviderActions } from "./agent-settings"
 import { type CustomDraft, CustomEditor } from "./custom-provider"
+import { useMessage } from "./i18n"
 import { Connection, ConnectionStatus, sources } from "./provider-connection"
 import { ProviderIcon } from "./provider-icon"
 import { ProviderModels } from "./provider-models"
@@ -28,24 +29,25 @@ function Directory({
   busy: boolean
   onSelect(id: string): void
 }) {
+  const t = useMessage()
   const [query, setQuery] = useState("")
   const visible = providers.filter((p) =>
     `${p.name} ${p.id}`.toLowerCase().includes(query.trim().toLowerCase()),
   )
   return (
     <>
-      <search aria-label="搜尋供應商">
+      <search aria-label={t("directory.search")}>
         <Flex justify="between" align="center">
-          <label htmlFor="provider-search">搜尋供應商</label>
+          <label htmlFor="provider-search">{t("directory.search")}</label>
           <Text size="2" color="gray" role="status">
-            {visible.length} 項
+            {t("directory.count", { count: visible.length })}
           </Text>
         </Flex>
         <TextField.Root
           id="provider-search"
           type="search"
           value={query}
-          placeholder="名稱或 ID"
+          placeholder={t("directory.searchPlaceholder")}
           onChange={(event) => setQuery(event.target.value)}
         >
           <TextField.Slot>
@@ -53,7 +55,7 @@ function Directory({
           </TextField.Slot>
         </TextField.Root>
       </search>
-      <ul className="provider-results" aria-label="供應商清單">
+      <ul className="provider-results" aria-label={t("directory.list")}>
         {visible.map((item) => (
           <li key={item.id}>
             <button type="button" disabled={busy} onClick={() => onSelect(item.id)}>
@@ -66,11 +68,11 @@ function Directory({
       </ul>
       {!visible.length && (
         <Text as="p" size="2">
-          找不到供應商。請改用其他名稱或 ID。
+          {t("directory.empty")}
         </Text>
       )}
       <Button type="button" variant="soft" disabled={busy} onClick={() => onSelect("")}>
-        <PlusIcon aria-hidden /> 新增自訂供應商
+        <PlusIcon aria-hidden /> {t("directory.addCustom")}
       </Button>
     </>
   )
@@ -94,6 +96,7 @@ export function ProviderManager({
   onListChange(items: AgentModel[]): void
   onDone(): void
 }) {
+  const t = useMessage()
   const { providers, login } = settings
   const [selected, setSelected] = useState<string | undefined>(
     login?.provider ?? policy.current.provider,
@@ -117,15 +120,21 @@ export function ProviderManager({
   return (
     <>
       <Flex justify="between" align="center" gap="3">
-        <Dialog.Title mb="0">{browsing ? "新增供應商" : "供應商與可用模型"}</Dialog.Title>
+        <Dialog.Title mb="0">{t(browsing ? "directory.add" : "providers.title")}</Dialog.Title>
         <Dialog.Close>
-          <IconButton type="button" aria-label="關閉" color="gray" variant="ghost" size="3">
+          <IconButton
+            type="button"
+            aria-label={t("common.close")}
+            color="gray"
+            variant="ghost"
+            size="3"
+          >
             <Cross2Icon />
           </IconButton>
         </Dialog.Close>
       </Flex>
       <Dialog.Description color="gray" size="2" mt="2" mb="4">
-        {browsing ? "選擇供應商後設定連線。" : "模型勾選後須回主頁儲存。連線變更立即生效。"}
+        {t(browsing ? "directory.chooseHint" : "directory.saveHint")}
       </Dialog.Description>
       {notice}
       {browsing ? (
@@ -154,17 +163,17 @@ export function ProviderManager({
                 >
                   <ProviderIcon id={id} />
                   <span>
-                    <strong>{provider?.name ?? (id || "新增自訂供應商")}</strong>
+                    <strong>{provider?.name ?? (id || t("directory.addCustom"))}</strong>
                     <small>
                       {provider?.source === "binding"
-                        ? "Workers AI binding"
+                        ? t("connection.binding")
                         : provider?.source
-                          ? sources[provider.source]
+                          ? t(sources[provider.source])
                           : id}
                     </small>
                   </span>
                   {draft ? (
-                    <Badge color="orange">草稿</Badge>
+                    <Badge color="orange">{t("directory.draft")}</Badge>
                   ) : (
                     provider && <ConnectionStatus provider={provider} />
                   )}
@@ -183,7 +192,7 @@ export function ProviderManager({
                     )}
                     {provider && (
                       <details className="connection-settings" open={!!showConnection}>
-                        <summary>連線設定</summary>
+                        <summary>{t("directory.connectionSettings")}</summary>
                         <Text as="p" color="gray" size="2">
                           {provider.id}
                           {provider.endpoint && ` · ${provider.endpoint}`}
@@ -226,24 +235,24 @@ export function ProviderManager({
               requestAnimationFrame(() => document.getElementById("provider-search")?.focus())
             }}
           >
-            <PlusIcon aria-hidden /> 新增供應商
+            <PlusIcon aria-hidden /> {t("directory.add")}
           </Button>
         </>
       )}
       <Flex justify="end" align="center" gap="3" mt="4">
         {browsing ? (
           <Button type="button" variant="soft" color="gray" onClick={() => setBrowsing(false)}>
-            <ArrowLeftIcon aria-hidden /> 返回清單
+            <ArrowLeftIcon aria-hidden /> {t("directory.back")}
           </Button>
         ) : (
           <>
             <Dialog.Close>
               <Button type="button" color="gray" variant="outline">
-                取消
+                {t("common.cancel")}
               </Button>
             </Dialog.Close>
             <Button type="button" disabled={actions.busy} onClick={onDone}>
-              完成
+              {t("directory.done")}
             </Button>
           </>
         )}

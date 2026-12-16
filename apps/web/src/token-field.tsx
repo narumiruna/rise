@@ -1,10 +1,12 @@
 import { TextField } from "@radix-ui/themes"
+import { useMessage } from "./i18n"
 
 export function TokenField({ busy, hint }: { busy: boolean; hint: string }) {
+  const t = useMessage()
   return (
     <div className="token-field">
       <div>
-        <label htmlFor="token">管理金鑰</label>（ADMIN_TOKEN）
+        <label htmlFor="token">{t("auth.token")}</label> (ADMIN_TOKEN)
       </div>
       <TextField.Root
         id="token"
