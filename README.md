@@ -15,6 +15,7 @@ flowchart TB
     subgraph DOs[Durable Objects]
         Access["ChatAccess (shared)"]
         Session["ChatSession (per chat)"]
+        Broker["ToolBroker (shared)"]
     end
     Worker -->|Admin authentication and chat access| Access
     Worker -->|Queue approved questions| Session
@@ -23,6 +24,10 @@ flowchart TB
     Session <-->|Run agent on alarm| Pi
     Session -->|sendMessage| Delivery[Telegram Bot API]
 
+    Access <-->|Manage pools and grants| Broker
+    Pi <-->|Authorized file tools| Broker
+    Local[Self-hosted worker] <-->|Outbound WebSocket| Broker
+    Local --> Files[(Local workspace)]
     Pi <-->|Per-chat SQLite| History[(Chat history)]
     Pi <-->|AI binding| AI[Workers AI]
     Pi <-->|HTTPS| External[Pi providers]
@@ -35,7 +40,8 @@ Run npm commands at the repository root.
 
 - [Telegram bot and Worker](apps/bot/src)
 - [Admin page](apps/web/src)
-- [Shared API types](packages/contracts/src)
+- [Shared API contracts](packages/contracts/src)
+- [Self-hosted worker and Compose generator](worker)
 
 ## Quick Start
 
@@ -101,6 +107,34 @@ New installations and upgrades start with `ADMIN_TOKEN` enabled. Use a stable HT
 
 You cannot remove the last passkey while token access is off. Verify with a passkey to turn it back on. This also restores Bearer access with the current token. If the token may be compromised, [rotate it](#admin-access-recovery) instead.
 
+### Self-hosted file tools
+
+A worker runs on your own machine, such as a Mac mini. It connects to Rise over HTTPS and an outbound WebSocket. No inbound port, Docker socket, tunnel or NAS is needed. Chat and Cloudflare inference do not require a worker.
+
+1. Open **Worker Pools** on your deployed HTTPS site. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. Any available worker in a pool can receive a call. **Use separate pools for different workspaces**: Rise does not synchronize files or guarantee consecutive calls use the same machine.
+2. Download `compose.yaml`, `worker.env` and `registration-token` into a new private directory outside the repository. Use a unique directory name for each Compose project. Check `RISE_URL` in `worker.env` before starting. The token works once, for this pool only, for 15 minutes. Never use `ADMIN_TOKEN` on the worker.
+3. In that directory, run the following with Docker Compose v2 or later. The Compose file includes the worker code and uses the official Node.js image.
+
+   ```sh
+   mkdir -p workspace
+   docker compose up -d
+   docker compose logs --tail 20 worker
+   ```
+
+4. Check for **Online** in **Worker Pools**. The container runs as UID 1000. It needs read access to the token and workspace and permission to traverse directories. On macOS, allow Docker to share this directory. Keep the machine awake and Docker running.
+5. In **Chat Management**, select **Tools** for an approved, active private chat. Choose the pool for `read` and select **Save**. Tools are disabled by default. Each permission change starts a new conversation. Revoking a chat removes its grants.
+6. Put a non-sensitive `note.txt` in `workspace/`. Ask a tool-capable model to read `note.txt`. Check **Worker Pools → Recent jobs** for the outcome. Stop the worker with `docker compose stop`, confirm that new calls are unavailable, then run `docker compose up -d` again. The same worker ID should reconnect.
+
+Use only a dedicated directory containing files you intend to share. Do not mount a home directory, credentials, nested shares or files controlled by untrusted local processes. The worker excludes hidden paths, links and some common secret filenames, but does **not** redact file contents. In a group, all participants who can address the bot can use the granted tools.
+
+**Worker settings:** Edit `worker.env` and run `docker compose up -d` again. `RISE_NAME` defaults to `mac-mini`; `RISE_CAPACITY` allows 1–8 concurrent jobs (default 1). `RISE_TOOLS=read,grep` permits text reads and literal searches. To create files, set `RISE_TOOLS=read,grep,write`, allow the container to write to the destination directory and grant `write` separately in Rise. It cannot overwrite a file or create missing directories. There is no shell or code execution tool.
+
+Paths are relative to `/workspace` (`./workspace` on the host). Files must be UTF-8 text up to 64 KiB. `grep` accepts a single-line query up to 256 characters; use `.` for the workspace root. It scans at most 1,000 entries, 16 levels and 4 MiB. Tool output is limited to 16,000 UTF-16 code units.
+
+**Recovery:** The worker stores its credential in the Compose `state` volume. Do not share or delete it during normal restarts. Keep the token file in place for Compose even after use. If registration expires, replace the token file and recreate the container. If a credential is lost or compromised, select **Revoke** for that worker and stop the old project. Register in a new project with a new token. Verify that the revoked ID cannot reconnect. Revocation does not delete local files or disable other workers in the pool.
+
+The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, revoke workers, stop Compose and preserve the Durable Object storage.
+
 ### Credentials and Device Login
 
 To save API keys or OAuth grants, set `ENCRYPTION_KEY` in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
@@ -117,7 +151,7 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 
 Rise stores passkey public keys, names and verification metadata in the shared admin Durable Object. It stores session ID digests, not the session cookies. Your authenticator handles the private key and device unlock. Rise does not receive your fingerprint, face data or PIN.
 
-Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation.
+Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation, including tool results. File contents can appear in the stored Pi transcript and Telegram replies. The worker receives the tool arguments, not the whole chat. The broker stores token and credential digests and job metadata, not file contents. Admins see the latest 30 job outcomes. New jobs prune metadata older than a day.
 
 `/reset` does not erase stored history. Neither does pausing or revoking access.
 

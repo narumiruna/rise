@@ -69,6 +69,8 @@ web_modules/
 .env
 .env.*
 !.env.example
+worker.env
+registration-token
 
 # Cloudflare Workers
 .dev.vars*

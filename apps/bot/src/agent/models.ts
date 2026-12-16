@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-ai/models"
 import { builtinProviders, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all"
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models"
-import type { AgentModel, AgentProvider } from "@narumitw/rise-contracts"
+import type { AgentModel, AgentProvider, ToolGrant } from "@narumitw/rise-contracts"
 import { approvedEndpoint, approvedOrigins, customModel, customStream } from "./custom"
 
 export type ModelEnv = Env & {
@@ -21,6 +21,8 @@ export type ModelEnv = Env & {
 export type Snapshot = AgentModel & {
   thinkingLevel?: ModelThinkingLevel
   revision?: number
+  grants?: ToolGrant[]
+  toolRevision?: number
   source?: AgentProvider["source"]
   endpoint?: string
   version?: string
@@ -120,13 +122,14 @@ function workersAI(ai: Ai) {
   // Only the inference payload goes to the binding, never SDK HTTP headers.
   const inference: typeof fetch = async (url, init) => {
     const request = new Request(url, init)
-    const { model, messages } = await request.json<ChatCompletionsInput>()
+    const { model, messages, tools } = await request.json<ChatCompletionsInput>()
     const selected = workersModels.find((item) => item.id === model)
     if (!selected) throw new Error("Unknown Workers AI model")
     return ai.run(
       selected.id,
       {
         messages,
+        ...(tools?.length && { tools }),
         stream: true,
         max_completion_tokens: 1024,
         chat_template_kwargs: { enable_thinking: false },

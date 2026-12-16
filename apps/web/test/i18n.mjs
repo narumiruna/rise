@@ -1,8 +1,12 @@
 import assert from "node:assert/strict"
 import { readdir } from "node:fs/promises"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import { parse, TYPE } from "@formatjs/icu-messageformat-parser"
-import { createIntl } from "react-intl"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { createIntl, IntlProvider } from "react-intl"
+import { createServer } from "vite"
 import { defaultLocale, initialLocale, languages, rememberLocale } from "../src/i18n/locale.ts"
 import { message, messages } from "../src/i18n/messages.ts"
 
@@ -107,6 +111,33 @@ test("format counts with each locale's plural rules and insert names verbatim", 
     assert.deepEqual([0, 1, 2].map(format), expected)
     const name = "test <name> {1}"
     assert.ok(intl.formatMessage(message("providers.connected"), { name }).includes(name))
+  }
+})
+
+test("worker setup localizes instructions without rendering the registration secret", async (t) => {
+  const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => vite.close())
+  const { WorkerSetup } = await vite.ssrLoadModule("/src/worker-setup.tsx")
+  const enrollment = { pool: "studio", token: "never-render-this", expiresAt: Date.now() + 900000 }
+  for (const [locale, catalog] of Object.entries(messages)) {
+    const markup = renderToStaticMarkup(
+      createElement(
+        IntlProvider,
+        { locale, messages: catalog },
+        createElement(WorkerSetup, { enrollment }),
+      ),
+    )
+    assert.ok(markup.includes(catalog["workers.setup"].replace("{pool}", enrollment.pool)))
+    assert.ok(!markup.includes(enrollment.token))
+    for (const filename of ["compose.yaml", "worker.env", "registration-token"]) {
+      assert.ok(markup.includes(`${filename}</button>`))
+    }
+    assert.ok(markup.includes("mkdir -p workspace &amp;&amp; docker compose up -d"))
   }
 })
 

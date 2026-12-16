@@ -1,6 +1,6 @@
 import type { AdminStatus, AgentSettings, Chat, ProviderLogin } from "@narumitw/rise-contracts"
 import { Heading, Text, Theme } from "@radix-ui/themes"
-import { useCallback, useEffect, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import "@radix-ui/themes/styles.css"
 import "./garden.css"
@@ -22,6 +22,8 @@ import { PasskeyPrompt } from "./passkey-prompt"
 import { SecuritySettings } from "./security-settings"
 import { SessionScreen, type SignedOut } from "./session-screen"
 import "./styles.css"
+
+const WorkerPools = lazy(() => import("./worker-pools"))
 
 function App() {
   const [screen, setScreen] = useState<Dashboard | SignedOut>({})
@@ -184,6 +186,11 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
           {t(page.titleId)}
         </Heading>
         {!active && notice}
+        {page.id === "Worker Pools" && (
+          <Suspense fallback={<Text role="status">{t("auth.loading")}</Text>}>
+            <WorkerPools onExpired={onExpired} />
+          </Suspense>
+        )}
         {page === securityPage && (
           <SecuritySettings access={access} busy={busy} onUpdate={updateAccess} />
         )}
@@ -249,6 +256,8 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
               />
             )}
           <ChatAccess
+            active={page.id === "Chats"}
+            onExpired={onExpired}
             busy={busy}
             chats={chats}
             onChange={(change) =>

@@ -1,11 +1,16 @@
 import { DurableObject } from "cloudflare:workers"
 
-import type {
-  AgentModel,
-  AgentPolicy,
-  Change,
-  Chat,
-  ProviderAction,
+import {
+  type AgentModel,
+  type AgentPolicy,
+  type Change,
+  type Chat,
+  type FileTool,
+  fileTools,
+  type ProviderAction,
+  type ToolGrant,
+  type WorkerAction,
+  type WorkerSettings,
 } from "@narumitw/rise-contracts"
 import type { ModelEnv, Snapshot } from "../agent/models"
 import { Providers } from "./providers"
@@ -27,6 +32,9 @@ export class ChatAccess extends DurableObject {
     })
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS chats (id INTEGER PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0)",
+    )
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS grants (chatId INTEGER NOT NULL, tool TEXT NOT NULL, pool TEXT NOT NULL, PRIMARY KEY(chatId, tool))",
     )
   }
 
@@ -64,12 +72,73 @@ export class ChatAccess extends DurableObject {
     return { configured: await this.#providers.check(id) }
   }
 
-  modelForChat(id: number) {
-    return this.allowed(id) ? this.#providers.snapshot() : null
+  #revision(id: number) {
+    return this.ctx.storage.kv.get<number>(`tools:${id}`) ?? 0
+  }
+
+  async #invalidate(id: number) {
+    const revision = this.#revision(id) + 1
+    this.ctx.storage.kv.put(`tools:${id}`, revision)
+    await this.env.BROKER.getByName("tools").invalidate(id, revision)
+  }
+
+  async workers(input?: WorkerAction): Promise<WorkerSettings | number> {
+    const broker = this.env.BROKER.getByName("tools")
+    const { sql } = this.ctx.storage
+    if (input?.action === "grant") {
+      const { chatId, tool, pool } = input
+      if (
+        !Number.isSafeInteger(chatId) ||
+        !fileTools.includes(tool) ||
+        (pool !== null && (typeof pool !== "string" || !(await broker.hasPool(pool)))) ||
+        !this.allowed(chatId)
+      )
+        return 400
+      const change =
+        pool === null
+          ? sql.exec("DELETE FROM grants WHERE chatId = ? AND tool = ?", chatId, tool)
+          : sql.exec(
+              "INSERT INTO grants VALUES (?,?,?) ON CONFLICT(chatId, tool) DO UPDATE SET pool = excluded.pool WHERE pool != excluded.pool",
+              chatId,
+              tool,
+              pool,
+            )
+      if (change.rowsWritten) await this.#invalidate(chatId)
+    }
+    const info = await broker.settings(input?.action === "grant" ? undefined : input)
+    if (typeof info === "number") return info
+    return {
+      ...info,
+      grants: sql.exec<ToolGrant>("SELECT * FROM grants ORDER BY chatId, tool").toArray(),
+    }
+  }
+
+  modelForChat(id: number): Snapshot | null {
+    if (!this.allowed(id)) return null
+    const model = this.#providers.snapshot()
+    const toolRevision = this.#revision(id)
+    if (!toolRevision) return model
+    const grants = this.ctx.storage.sql
+      .exec<ToolGrant>("SELECT * FROM grants WHERE chatId = ? ORDER BY tool", id)
+      .toArray()
+    return { ...model, grants, toolRevision }
   }
 
   permitted(id: number, job: Snapshot) {
-    return this.allowed(id) && this.#providers.matches(job)
+    return (
+      this.allowed(id) &&
+      this.#providers.matches(job) &&
+      this.#revision(id) === (job.toolRevision ?? 0)
+    )
+  }
+
+  canRun(id: number, model: Snapshot, tool: FileTool, pool: string) {
+    return (
+      this.permitted(id, model) &&
+      this.ctx.storage.sql
+        .exec("SELECT 1 FROM grants WHERE chatId = ? AND tool = ? AND pool = ?", id, tool, pool)
+        .toArray().length === 1
+    )
   }
 
   async authorize(id: number, job: Snapshot) {
@@ -92,11 +161,14 @@ export class ChatAccess extends DurableObject {
       .map(({ id, paused }) => ({ id, paused: Boolean(paused) }))
   }
 
-  change({ id, action }: Change) {
+  async change({ id, action }: Change) {
     const sql = this.ctx.storage.sql
     if (action === "approve") sql.exec("INSERT OR IGNORE INTO chats (id) VALUES (?)", id)
     else if (action === "revoke") sql.exec("DELETE FROM chats WHERE id = ?", id)
     else sql.exec("UPDATE chats SET paused = ? WHERE id = ?", Number(action === "pause"), id)
+    if (action === "revoke") sql.exec("DELETE FROM grants WHERE chatId = ?", id)
+    if ((action === "pause" || action === "revoke") && this.#revision(id))
+      await this.#invalidate(id)
     return this.list()
   }
 }
