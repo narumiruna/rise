@@ -6,7 +6,8 @@ import { ChatAccess as Access, ChatSession as Session } from "./index.js"
 export { default } from "./index.js"
 
 function clearMetadata(storage) {
-  for (const [key] of [...storage.kv.list()]) storage.kv.delete(key)
+  // This fixture downgrades provider/session metadata, not the separate admin schema.
+  for (const [key] of [...storage.kv.list()]) if (key !== "admin-auth") storage.kv.delete(key)
 }
 
 export class ChatAccess extends Access {
@@ -17,6 +18,10 @@ export class ChatAccess extends Access {
     storage.sql.exec("INSERT INTO chats (id, paused) VALUES (201, 0), (202, 1)")
     storage.kv.put("agent-model", model)
     storage.kv.put("codex-credential", grant)
+  }
+
+  corruptAdminPolicy() {
+    this.ctx.storage.kv.put("admin-auth", {})
   }
 
   misbindGrant() {

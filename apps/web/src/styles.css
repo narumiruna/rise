@@ -31,8 +31,20 @@ body {
 .admin-shell form .rt-Button[type="submit"]:enabled:hover {
   background: var(--forest-dark);
 }
-.admin-shell .chat-access {
+.chats-page,
+.admin-notice {
   max-inline-size: 66rem;
+}
+.admin-notice p:not(:empty) {
+  margin-block-end: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 0.625rem;
+  background: var(--garden-soft);
+}
+.admin-notice [role="alert"]:not(:empty) {
+  background: var(--red-3);
+}
+.admin-shell .chat-access {
   padding: 1rem;
   border: 1px solid var(--surface-line);
   border-radius: 0.75rem;

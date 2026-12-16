@@ -1,40 +1,60 @@
-import type { AgentSettings, Chat, ProviderLogin } from "@narumitw/rise-contracts"
+import type { AdminStatus, AgentSettings, Chat, ProviderLogin } from "@narumitw/rise-contracts"
 import { Heading, Text, Theme } from "@radix-ui/themes"
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import "@radix-ui/themes/styles.css"
 import "./garden.css"
 import { AgentSettingsForm } from "./agent-settings"
+import {
+  auth,
+  authError,
+  canRegister,
+  type Dashboard,
+  expired,
+  post,
+  request,
+  shouldRefresh,
+} from "./auth"
 import { ChatAccess } from "./chat-access"
-import { SideNavigation, usePage } from "./navigation"
-import { SessionScreen } from "./session-screen"
+import { SideNavigation, securityPage, usePage } from "./navigation"
+import { PasskeyPrompt } from "./passkey-prompt"
+import { SecuritySettings } from "./security-settings"
+import { SessionScreen, type SignedOut } from "./session-screen"
 import "./styles.css"
 
-type Session = { token: string; chats: Chat[]; agent: AgentSettings }
 const pollError = "無法取得授權狀態，將自動重試。"
 
-async function request<T>(token: string, path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...options,
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    redirect: "error",
-    cache: "no-store",
-  })
-  if (!response.ok) throw response
-  return response.json()
+function App() {
+  const [screen, setScreen] = useState<Dashboard | SignedOut>({})
+  // A late response can only change the screen that initiated the request.
+  const transition = useCallback(
+    (next: Dashboard | SignedOut) => {
+      setScreen((current) => (current === screen ? next : current))
+    },
+    [screen],
+  )
+  return "access" in screen ? (
+    <Admin initial={screen} onExit={transition} />
+  ) : (
+    <SessionScreen initial={screen} onSignIn={transition} />
+  )
 }
 
-function App() {
+function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut): void }) {
   const { page, setPage } = usePage()
-  const [session, setSession] = useState<Session>()
+  const [access, setAccess] = useState(initial.access)
+  const [chats, setChats] = useState(initial.chats)
+  const [agent, setAgent] = useState(initial.agent)
+  const [prompt, setPrompt] = useState(initial.access.session.showPrompt)
+  const onShown = useCallback(() => setPrompt(false), [])
+  const onExpired = useCallback(() => onExit({ message: expired }), [onExit])
   const [noticePage, setNoticePage] = useState(page)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [status, setStatus] = useState("")
 
   useEffect(() => {
-    if (!session || busy) return
-    const { token, agent } = session
+    if (busy) return
     const { login } = agent
     if (!login || login.state === "failed") return
     const { id, provider } = login
@@ -43,14 +63,14 @@ function App() {
     let timer: number
     async function poll() {
       try {
-        const next = await request<ProviderLogin | null>(token, "/api/agent/login", { signal })
+        const next = await request<ProviderLogin | null>("/api/agent/login", { signal })
         if (signal.aborted) return
         const refreshed =
           next && next.state !== "failed" && next.id === id
             ? { ...agent, login: next }
-            : await request<AgentSettings>(token, "/api/agent", { signal })
+            : await request<AgentSettings>("/api/agent", { signal })
         if (signal.aborted) return
-        setSession((current) => current && { ...current, agent: refreshed })
+        setAgent(refreshed)
         if (page.id === "Model Providers") {
           setError((message) => (message === pollError ? "" : message))
           if (!refreshed.login || refreshed.login.state === "failed") {
@@ -66,8 +86,7 @@ function App() {
       } catch (err) {
         if (signal.aborted) return
         if (err instanceof Response && err.status === 401) {
-          setSession(undefined)
-          setError("管理金鑰無效，請重新登入。")
+          onExpired()
           return
         }
         if (page.id === "Model Providers") {
@@ -82,9 +101,26 @@ function App() {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [session, busy, page])
+  }, [agent, busy, page, onExpired])
 
-  async function run(action: () => Promise<string | undefined>) {
+  function applyAccess(next: AdminStatus, message?: string) {
+    if (!next.session) {
+      onExit({ status: next, message })
+      return
+    }
+    if (next.hasPasskeys) setPrompt(false)
+    setAccess({ tokenEnabled: next.tokenEnabled, session: next.session })
+  }
+
+  function updateAccess(action: () => Promise<AdminStatus>, message?: string) {
+    return run(async () => {
+      const next = await action()
+      applyAccess(next, message ? "已移除目前登入的通行金鑰，請重新登入。" : undefined)
+      return message
+    }, true)
+  }
+
+  async function run(action: () => Promise<string | undefined>, security = false) {
     if (busy) return false
     setBusy(true)
     setNoticePage(page)
@@ -95,8 +131,17 @@ function App() {
       return true
     } catch (err) {
       if (err instanceof Response && err.status === 401) {
-        setSession(undefined)
-        setError("管理金鑰無效，請重新登入。")
+        onExpired()
+      } else if (security) {
+        const message = authError(err)
+        setError(message)
+        if (shouldRefresh(err)) {
+          try {
+            applyAccess(await auth("status"), message)
+          } catch {
+            onExit({ message })
+          }
+        }
       } else if (err instanceof Response && err.status === 400 && page.id === "Model Providers") {
         setError("設定無效。請檢查供應商、端點、模型與推理等級。")
       } else if (err instanceof Response && err.status === 409 && page.id === "Model Providers") {
@@ -112,27 +157,9 @@ function App() {
     }
   }
 
-  if (!session)
-    return (
-      <SessionScreen
-        busy={busy}
-        error={error}
-        onSignIn={(token) =>
-          run(async () => {
-            const [chats, agent] = await Promise.all([
-              request<Chat[]>(token, "/api/chats"),
-              request<AgentSettings>(token, "/api/agent"),
-            ])
-            setSession({ token, chats, agent })
-            return undefined
-          })
-        }
-      />
-    )
-
   const active = page.id === "Model Providers"
   const notice = (
-    <div className={active ? "agent-notice" : undefined}>
+    <div className={active ? "agent-notice" : "admin-notice"}>
       {noticePage === page && error && (
         <Text as="p" role="alert" color="red" highContrast>
           {error}
@@ -143,36 +170,31 @@ function App() {
       </Text>
     </div>
   )
-  const post = <T,>(path: string, body: unknown) =>
-    request<T>(session.token, path, { method: "POST", body: JSON.stringify(body) })
-
   return (
     <div className="admin-shell">
       <SideNavigation
         page={page}
         setPage={setPage}
         busy={busy}
-        onSignOut={() => {
-          setSession(undefined)
-          setError("")
-          setStatus("")
-        }}
+        onSignOut={() => updateAccess(() => auth("logout", {}))}
       />
       <main aria-busy={busy} className={active ? "settings-page" : undefined}>
         <Heading as="h1" id="page-heading" tabIndex={-1}>
           {page.title}
         </Heading>
         {!active && notice}
+        {page === securityPage && (
+          <SecuritySettings access={access} busy={busy} onUpdate={updateAccess} />
+        )}
         <div hidden={!active}>
           <AgentSettingsForm
-            settings={session.agent}
+            settings={agent}
             notice={active && notice}
             active={active}
             busy={busy}
             onProvider={(action, message) =>
               run(async () => {
-                const agent = await post<AgentSettings>("/api/agent/providers", action)
-                setSession({ ...session, agent })
+                setAgent(await post<AgentSettings>("/api/agent/providers", action))
                 return message
               })
             }
@@ -183,8 +205,7 @@ function App() {
                   { id: provider.id },
                 )
                 if (!configured || provider.credentialUnreadable) {
-                  const agent = await request<AgentSettings>(session.token, "/api/agent")
-                  setSession({ ...session, agent })
+                  setAgent(await request<AgentSettings>("/api/agent"))
                 }
                 return `${provider.name}：${configured ? "本機已設定" : "本機未設定或憑證無法使用"}。未驗證帳號權限或額度。`
               })
@@ -201,24 +222,34 @@ function App() {
             }
             onSave={(policy) =>
               run(async () => {
-                const agent = await request<AgentSettings>(session.token, "/api/agent", {
+                const agent = await request<AgentSettings>("/api/agent", {
                   method: "PUT",
                   body: JSON.stringify(policy),
                 })
-                setSession({ ...session, agent })
+                setAgent(agent)
                 return "已儲存允許清單、Bot 模型與推理等級。"
               })
             }
           />
         </div>
-        <div hidden={active}>
+        <div className="chats-page" hidden={page.id !== "Chats"}>
+          {page.id === "Chats" &&
+            canRegister &&
+            access.session.method === "token" &&
+            !access.session.passkeys.length && (
+              <PasskeyPrompt
+                initial={prompt}
+                onShown={onShown}
+                onExpired={onExpired}
+                onSettings={() => setPage(securityPage)}
+              />
+            )}
           <ChatAccess
             busy={busy}
-            chats={session.chats}
+            chats={chats}
             onChange={(change) =>
               run(async () => {
-                const chats = await post<Chat[]>("/api/chats", change)
-                setSession({ ...session, chats })
+                setChats(await post<Chat[]>("/api/chats", change))
                 return `已更新聊天室 ${change.id} 的權限。`
               })
             }

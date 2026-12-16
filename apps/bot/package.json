@@ -11,7 +11,8 @@
     "@earendil-works/chord": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
-    "@narumitw/rise-contracts": "0.0.0"
+    "@narumitw/rise-contracts": "0.0.0",
+    "@simplewebauthn/server": "14.2.1"
   },
   "devDependencies": {
     "miniflare": "5.20261208.1"

@@ -8,6 +8,7 @@ import { setTimeout as wait } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { zstdDecompressSync } from "node:zlib"
 import { Miniflare } from "miniflare"
+import { registerAdminTests } from "./admin.mjs"
 import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
 import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
 import { providerOutbound, registerProviderTests } from "./providers.mjs"
@@ -37,7 +38,10 @@ const privateMarkers = [
   "catalog-key-",
   "ab".repeat(32),
 ]
-const sensitive = (text) => privateMarkers.some((marker) => text.includes(marker))
+const authMarkers = new Set()
+const sensitive = (text) =>
+  privateMarkers.some((marker) => text.includes(marker)) ||
+  Array.from(authMarkers).some((marker) => text.includes(marker))
 let leakedLog = false
 let worker
 let rejectNextDelivery = false
@@ -179,19 +183,24 @@ function completion(first, last = "") {
   )
 }
 
-async function start(secrets = {}, state = "state") {
-  const fixture = state.startsWith("legacy")
-    ? await readFile(new URL("./legacy.mjs", import.meta.url), "utf8")
+async function start(
+  secrets = {},
+  state = "state",
+  shim = state.startsWith("legacy") ? "legacy" : null,
+) {
+  const fixture = shim
+    ? await readFile(new URL(`./${shim}.mjs`, import.meta.url), "utf8")
     : undefined
   const dev = { outboundService: { type: "fetcher", handler: outbound } }
   const compatibilityDate = config.compatibility_date
   const env = {
+    ADMIN_TOKEN: { type: "text", value: "test-admin" },
     ...secrets,
     BOT_TOKEN: { type: "text", value: "fixture" },
-    ADMIN_TOKEN: { type: "text", value: "test-admin" },
     WEBHOOK_SECRET: { type: "text", value: "test-webhook" },
     [config.ai.binding]: { type: "worker", worker: "inference" },
   }
+  if (!env.ADMIN_TOKEN) delete env.ADMIN_TOKEN
   for (const binding of config.durable_objects.bindings) {
     env[binding.name] = {
       type: "durable-object",
@@ -248,7 +257,7 @@ before(async () => {
 after(async () => {
   await worker?.dispose()
   await rm(directory, { recursive: true, force: true })
-  assert.ok(!leakedLog, "Worker logs contain private OAuth data")
+  assert.ok(!leakedLog, "Worker logs contain private authentication data")
   assert.ok(
     !sensitive(JSON.stringify({ requests, external, deliveries })),
     "Private data in model or Telegram payloads",
@@ -581,7 +590,7 @@ async function assertSealed(name, key) {
     const file = await readFile(join(entry.parentPath, entry.name))
     if (file.includes(key)) stored = true
     for (const marker of [...privateMarkers, "ABCD-1234", "KIMI-1234", "XAI-1234"])
-      assert.ok(!file.includes(marker), "Plaintext OAuth data in persistent storage")
+      assert.ok(!file.includes(marker), "Plaintext authentication data in persistent storage")
   }
   assert.ok(stored, `Missing persisted ${key}`)
 }
@@ -710,18 +719,18 @@ async function providerApi(path, body, status = 200, token = "test-admin") {
   return JSON.parse(text)
 }
 
-async function untilLogin(state) {
+async function untilLogin(state, poll = () => providerApi("login")) {
   for (let n = 0; n < 120; n++) {
-    const value = await providerApi("login")
+    const value = await poll()
     if ((value?.state ?? null) === state) return value
     await wait(30)
   }
   assert.fail(`Did not reach login state ${state}`)
 }
 
-async function restart(state, secrets = encryption) {
+async function restart(state, secrets = encryption, shim) {
   await worker.dispose()
-  await start(secrets, state)
+  await start(secrets, state, shim)
 }
 
 const kimiModel = { provider: "kimi-coding", modelId: "kimi-for-coding" }
@@ -1014,4 +1023,18 @@ registerProviderTests({
   fetch: (...args) => worker.dispatchFetch(...args),
   external,
   encryption,
+})
+
+registerAdminTests({
+  restart,
+  fetch: (...args) => worker.dispatchFetch(...args),
+  access: legacyAccess,
+  untilLogin,
+  send,
+  delivered,
+  glm,
+  encryption,
+  privateMarkers,
+  authMarkers,
+  assertSealed,
 })
