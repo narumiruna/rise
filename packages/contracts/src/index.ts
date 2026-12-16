@@ -58,6 +58,7 @@ export type FileTool = (typeof fileTools)[number]
 export type ToolGrant = { chatId: number; tool: FileTool; pool: string }
 export type WorkerAction =
   | { action: "create"; pool: string; description: string }
+  | { action: "deletePool"; pool: string }
   | { action: "enroll"; pool: string }
   | { action: "revoke"; id: string }
   | { action: "grant"; chatId: number; tool: FileTool; pool: string | null }

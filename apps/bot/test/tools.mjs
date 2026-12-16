@@ -121,6 +121,54 @@ export function registerWorkerTests({
     assert.deepEqual((await api()).grants, [])
   })
 
+  test("only unused pools can be deleted and their pending tokens cannot register again", async () => {
+    await restart("worker-delete")
+    const create = { action: "create", pool: "studio", description: "" }
+    const remove = { action: "deletePool", pool: "studio" }
+    const other = await issue("default")
+    await api(remove, 400)
+    await api(create)
+    const pending = await issue("studio")
+    await api(remove, 401, "wrong")
+    await api({ ...remove, pool: null }, 400)
+    await admin(317, "approve")
+    await grant(317, "read", "studio")
+    await api(remove, 409)
+    assert.equal((await api()).grants[0].pool, "studio")
+    await grant(317, "read", null)
+
+    const { id } = await (await register(await issue("studio"))).json()
+    await api(remove, 409)
+    assert.equal((await api()).workers[0].id, id)
+    assert.deepEqual((await api({ action: "revoke", id })).workers, [])
+    assert.deepEqual((await api(remove)).pools, [{ name: "default", description: "" }])
+    await api({ action: "enroll", pool: "studio" }, 400)
+    await api(create)
+    assert.equal((await register(pending)).status, 401)
+    assert.equal((await register(other)).status, 200)
+  })
+
+  test("concurrent permission and pool changes cannot leave a grant for a deleted pool", async () => {
+    await restart("worker-pool-grant")
+    await admin(318, "approve")
+    await issue("default")
+    const { ACCESS } = await runtime().getBindings("rise")
+    const access = ACCESS.getByName("admin")
+    const [grant, deletion] = await Promise.all([
+      access.workers({ action: "grant", chatId: 318, tool: "read", pool: "default" }),
+      access.workers({ action: "deletePool", pool: "default" }),
+    ])
+    const { pools, grants } = await api()
+    if (grant === 400) {
+      assert.deepEqual(deletion.pools, [])
+      assert.deepEqual(grants, [])
+    } else {
+      assert.equal(deletion, 409)
+      assert.equal(pools[0].name, "default")
+      assert.equal(grants[0].pool, "default")
+    }
+  })
+
   test("real worker reconnects to the same pool, returns a file to Pi and loses access on revocation", async (t) => {
     await restart("file-worker")
     const dir = await mkdtemp(join(tmpdir(), "rise-files-"))

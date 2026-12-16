@@ -84,11 +84,16 @@ export class ToolBroker extends DurableObject {
           if (typeof action.description !== "string" || action.description.length > 200) return 400
           if (this.hasPool(pool)) return 409
           sql.exec("INSERT INTO pools VALUES (?,?)", pool, action.description.trim())
+        } else if (action.action === "deletePool") {
+          if (sql.exec("SELECT 1 FROM workers WHERE pool = ? LIMIT 1", pool).toArray().length)
+            return 409
+          if (!sql.exec("DELETE FROM pools WHERE name = ?", pool).rowsWritten) return 400
+          sql.exec("DELETE FROM tickets WHERE pool = ?", pool)
         } else if (action.action === "enroll") {
-          if (pool === "default") sql.exec("INSERT OR IGNORE INTO pools VALUES ('default','')")
-          if (!this.hasPool(pool)) return 400
           const token = secret("rise_reg")
           const hash = await digest(token)
+          if (pool === "default") sql.exec("INSERT OR IGNORE INTO pools VALUES ('default','')")
+          if (!this.hasPool(pool)) return 400
           const expiresAt = Date.now() + 15 * 60_000
           sql.exec("DELETE FROM tickets WHERE expires <= ?", Date.now())
           sql.exec("INSERT INTO tickets VALUES (?,?,?)", hash, pool, expiresAt)

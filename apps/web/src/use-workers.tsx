@@ -34,6 +34,8 @@ export function useWorkers(onExpired: () => void) {
         if (err instanceof Response && err.status === 401) onExpired()
         else if (err instanceof Response && err.status === 409 && action?.action === "create")
           setError("workers.duplicate")
+        else if (err instanceof Response && err.status === 409 && action?.action === "deletePool")
+          setError("workers.poolInUse")
         else setError("admin.failed")
       } finally {
         if (!signal) setBusy(false)

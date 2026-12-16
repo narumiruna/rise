@@ -82,9 +82,21 @@ export class ChatAccess extends DurableObject {
     await this.env.BROKER.getByName("tools").invalidate(id, revision)
   }
 
-  async workers(input?: WorkerAction): Promise<WorkerSettings | number> {
+  workers(input?: WorkerAction) {
+    // Keep grant checks and pool deletion serialized across broker RPCs.
+    if (input?.action === "grant" || input?.action === "deletePool")
+      return this.ctx.blockConcurrencyWhile(() => this.#workers(input))
+    return this.#workers(input)
+  }
+
+  async #workers(input?: WorkerAction): Promise<WorkerSettings | number> {
     const broker = this.env.BROKER.getByName("tools")
     const { sql } = this.ctx.storage
+    if (input?.action === "deletePool") {
+      if (typeof input.pool !== "string") return 400
+      if (sql.exec("SELECT 1 FROM grants WHERE pool = ? LIMIT 1", input.pool).toArray().length)
+        return 409
+    }
     if (input?.action === "grant") {
       const { chatId, tool, pool } = input
       if (

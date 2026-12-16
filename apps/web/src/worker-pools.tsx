@@ -1,5 +1,4 @@
-import type { WorkerSettings } from "@narumitw/rise-contracts"
-import { PlusIcon, ReloadIcon } from "@radix-ui/react-icons"
+import { PlusIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons"
 import { AlertDialog, Badge, Button, Flex, Heading, Text, TextField } from "@radix-ui/themes"
 import { useEffect, useState } from "react"
 import { useIntl } from "react-intl"
@@ -8,30 +7,39 @@ import { useWorkers } from "./use-workers"
 import { type Enrollment, WorkerSetup } from "./worker-setup"
 import "./worker-pools.css"
 
-function Revoke({
-  worker,
+function ConfirmDelete({
+  target,
+  label,
+  title,
+  description,
   busy,
-  onRevoke,
+  onDelete,
 }: {
-  worker: WorkerSettings["workers"][number]
+  target: string
+  label: string
+  title: string
+  description: string
   busy: boolean
-  onRevoke(): void
+  onDelete(): void
 }) {
   const t = useMessage()
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger>
-        <Button type="button" color="red" variant="outline" disabled={busy}>
-          {t("chats.revoke")}
+        <Button
+          type="button"
+          color="red"
+          variant="outline"
+          disabled={busy}
+          aria-describedby={target}
+        >
+          <TrashIcon aria-hidden />
+          {label}
         </Button>
       </AlertDialog.Trigger>
       <AlertDialog.Content maxWidth="28rem" className="provider-confirm">
-        <AlertDialog.Title>
-          {t("workers.revokeTitle", { name: worker.name || worker.id })}
-        </AlertDialog.Title>
-        <AlertDialog.Description>
-          {t("workers.revokeHint", { id: worker.id })}
-        </AlertDialog.Description>
+        <AlertDialog.Title>{title}</AlertDialog.Title>
+        <AlertDialog.Description>{description}</AlertDialog.Description>
         <Flex justify="end" gap="3" mt="4" wrap="wrap">
           <AlertDialog.Cancel>
             <Button color="gray" variant="soft">
@@ -39,8 +47,8 @@ function Revoke({
             </Button>
           </AlertDialog.Cancel>
           <AlertDialog.Action>
-            <Button color="red" onClick={onRevoke}>
-              {t("chats.revoke")}
+            <Button color="red" disabled={busy} onClick={onDelete}>
+              {label}
             </Button>
           </AlertDialog.Action>
         </Flex>
@@ -67,6 +75,10 @@ export default function WorkerPools({ onExpired }: { onExpired(): void }) {
   // Schedule the next check only after a response, and cancel stale reads on mutation.
   useEffect(() => {
     if (!enrollment || busy || !settings) return
+    if (!settings.pools.some(({ name }) => name === enrollment.pool)) {
+      setEnrollment(undefined)
+      return
+    }
     const controller = new AbortController()
     const timer = window.setTimeout(() => run(undefined, controller.signal), 5000)
     return () => {
@@ -155,6 +167,8 @@ export default function WorkerPools({ onExpired }: { onExpired(): void }) {
       </section>
       {pools.map(({ name, description }) => {
         const workers = settings.workers.filter((worker) => worker.pool === name)
+        const empty = settings.pools.length > 0 && !workers.length
+        const granted = settings.grants.some((grant) => grant.pool === name)
         return (
           <section key={name}>
             <Flex align="center" justify="between" wrap="wrap" gap="3">
@@ -168,6 +182,16 @@ export default function WorkerPools({ onExpired }: { onExpired(): void }) {
                   </Text>
                 )}
               </div>
+              {empty && !granted && (
+                <ConfirmDelete
+                  target={`pool-title-${name}`}
+                  label={t("workers.deletePool")}
+                  title={t("workers.deletePoolTitle", { name })}
+                  description={t("workers.deletePoolHint")}
+                  busy={busy}
+                  onDelete={() => run({ action: "deletePool", pool: name })}
+                />
+              )}
               <Button
                 type="button"
                 aria-describedby={`pool-title-${name}`}
@@ -185,16 +209,17 @@ export default function WorkerPools({ onExpired }: { onExpired(): void }) {
             {enrollment?.pool === name && (
               <WorkerSetup enrollment={enrollment} onClose={() => setEnrollment(undefined)} />
             )}
-            {settings.pools.length > 0 && !workers.length && (
+            {empty && (
               <Text as="p" size="2" mt="3">
-                {t("workers.empty")}
+                {t("workers.empty")}{" "}
+                {granted && t("workers.removeGrants", { page: t("nav.chats") })}
               </Text>
             )}
             {workers.map((worker) => (
               <div key={worker.id} className="worker-row">
                 <div className="worker-info">
                   <Flex gap="2" align="center" wrap="wrap">
-                    <strong>{worker.name || worker.id}</strong>
+                    <strong id={`worker-name-${worker.id}`}>{worker.name || worker.id}</strong>
                     <Badge color={worker.online ? "green" : "gray"}>
                       {t(worker.online ? "workers.online" : "workers.offline")}
                     </Badge>
@@ -214,10 +239,13 @@ export default function WorkerPools({ onExpired }: { onExpired(): void }) {
                     )}
                   </Text>
                 </div>
-                <Revoke
-                  worker={worker}
+                <ConfirmDelete
+                  target={`worker-name-${worker.id}`}
+                  label={t("workers.deleteWorker")}
+                  title={t("workers.revokeTitle", { name: worker.name || worker.id })}
+                  description={t("workers.revokeHint", { id: worker.id })}
                   busy={busy}
-                  onRevoke={() => run({ action: "revoke", id: worker.id })}
+                  onDelete={() => run({ action: "revoke", id: worker.id })}
                 />
               </div>
             ))}

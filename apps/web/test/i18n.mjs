@@ -136,7 +136,12 @@ test("worker setup localizes instructions without rendering the registration sec
     assert.ok(!markup.includes(enrollment.token))
     for (const filename of ["compose.yaml", "worker.env", "registration-token"]) {
       assert.ok(markup.includes(`${filename}</button>`))
+      const download = catalog["workers.downloadFile"].replace("{file}", filename)
+      const copy = catalog["workers.copyFile"].replace("{file}", filename)
+      assert.ok(markup.includes(`aria-label="${download}"`))
+      assert.equal(markup.includes(`aria-label="${copy}"`), filename !== "registration-token")
     }
+    assert.ok(markup.includes('role="status"'))
     assert.ok(markup.includes("mkdir -p workspace &amp;&amp; docker compose up -d"))
   }
 })

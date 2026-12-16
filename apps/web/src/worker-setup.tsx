@@ -1,13 +1,22 @@
 import type { WorkerSettings } from "@narumitw/rise-contracts"
-import { DownloadIcon } from "@radix-ui/react-icons"
+import { CheckIcon, CopyIcon, DownloadIcon } from "@radix-ui/react-icons"
 import { Button, Flex, Heading, Text } from "@radix-ui/themes"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useIntl } from "react-intl"
 import { compose } from "../../../worker/compose"
 import source from "../../../worker/worker.mjs?raw"
 import { useMessage } from "./i18n"
 
 export type Enrollment = NonNullable<WorkerSettings["registration"]> & { pool: string }
+
+const setupFiles = {
+  "compose.yaml": () => compose(source),
+  "worker.env": () => `RISE_URL=${location.origin}
+RISE_NAME=mac-mini
+RISE_TOOLS=read,grep
+RISE_CAPACITY=1
+`,
+}
 
 function download(name: string, content: string) {
   const link = document.createElement("a")
@@ -21,14 +30,26 @@ export function WorkerSetup({ enrollment, onClose }: { enrollment: Enrollment; o
   const t = useMessage()
   const intl = useIntl()
   const heading = useRef<HTMLHeadingElement>(null)
+  const [result, setResult] = useState<{ file: string; copied: boolean }>()
   useEffect(() => {
     heading.current?.focus()
   }, [])
-  const env = () => `RISE_URL=${location.origin}
-RISE_NAME=mac-mini
-RISE_TOOLS=read,grep
-RISE_CAPACITY=1
-`
+  useEffect(() => {
+    if (!result) return
+    const timer = window.setTimeout(() => setResult(undefined), 4000)
+    return () => window.clearTimeout(timer)
+  }, [result])
+
+  async function copy(file: string, content: string) {
+    setResult(undefined)
+    try {
+      await navigator.clipboard.writeText(content)
+      setResult({ file, copied: true })
+    } catch {
+      setResult({ file, copied: false })
+    }
+  }
+
   return (
     <div className="worker-setup">
       <Heading as="h3" size="4" tabIndex={-1} ref={heading}>
@@ -37,23 +58,43 @@ RISE_CAPACITY=1
       <Text as="p" size="2">
         {t("workers.files")}
       </Text>
-      <Flex gap="2" wrap="wrap">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => download("compose.yaml", compose(source))}
-        >
-          <DownloadIcon aria-hidden /> compose.yaml
-        </Button>
-        <Button type="button" variant="outline" onClick={() => download("worker.env", env())}>
-          <DownloadIcon aria-hidden /> worker.env
-        </Button>
+      <Flex gap="3" wrap="wrap" align="center">
+        {Object.entries(setupFiles).map(([file, content]) => (
+          <Flex key={file} className="worker-file" gap="1" wrap="wrap">
+            <Button
+              type="button"
+              variant="outline"
+              aria-label={t("workers.downloadFile", { file })}
+              onClick={() => download(file, content())}
+            >
+              <DownloadIcon aria-hidden /> {file}
+            </Button>
+            <Button
+              type="button"
+              variant="soft"
+              aria-label={t("workers.copyFile", { file })}
+              onClick={() => copy(file, content())}
+            >
+              {result?.file === file && result.copied ? (
+                <CheckIcon aria-hidden />
+              ) : (
+                <CopyIcon aria-hidden />
+              )}
+              {t("workers.copy")}
+            </Button>
+          </Flex>
+        ))}
+        <Text role="status" size="2" color={result?.copied ? "green" : "red"} highContrast>
+          {result &&
+            t(result.copied ? "workers.copied" : "workers.copyFailed", { file: result.file })}
+        </Text>
       </Flex>
       <Text as="p" size="2">
         {t("workers.secret", { time: intl.formatTime(enrollment.expiresAt) })}
       </Text>
       <Button
         type="button"
+        aria-label={t("workers.downloadFile", { file: "registration-token" })}
         onClick={() => {
           if (Date.now() < enrollment.expiresAt) download("registration-token", enrollment.token)
         }}

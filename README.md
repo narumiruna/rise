@@ -116,7 +116,7 @@ You cannot remove the last passkey while token access is off. Verify with a pass
 A worker runs on your own machine, such as a Mac mini. It connects to Rise over HTTPS and an outbound WebSocket. No inbound port, Docker socket, tunnel or NAS is needed. Chat and Cloudflare inference do not require a worker.
 
 1. Open **Worker Pools** on your deployed HTTPS site. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. Any available worker in a pool can receive a call. **Use separate pools for different workspaces**: Rise does not synchronize files or guarantee consecutive calls use the same machine.
-2. Download `compose.yaml`, `worker.env` and `registration-token` into a new private directory outside the repository. Use a unique directory name for each Compose project. Check `RISE_URL` in `worker.env` before starting. The token works once, for this pool only, for 15 minutes. Never use `ADMIN_TOKEN` on the worker.
+2. Create a private directory outside the repository. Use a unique directory name for each Compose project. Download `compose.yaml` and `worker.env` there, or select **Copy** next to each file and save its contents under the same filename. Check `RISE_URL` in `worker.env` before starting. Download `registration-token` into the same directory. This token is download-only and works once, for this pool only, for 15 minutes. Never use `ADMIN_TOKEN` on the worker.
 3. In that directory, run the following with Docker Compose v2 or later. The Compose file includes the worker code and uses the official Node.js image.
 
    ```sh
@@ -135,9 +135,11 @@ Use only a dedicated directory containing files you intend to share. Do not moun
 
 Paths are relative to `/workspace` (`./workspace` on the host). Files must be UTF-8 text up to 64 KiB. `grep` accepts a single-line query up to 256 characters; use `.` for the workspace root. It scans at most 1,000 entries, 16 levels and 4 MiB. Tool output is limited to 16,000 UTF-16 code units.
 
-**Recovery:** The worker stores its credential in the Compose `state` volume. Do not share or delete it during normal restarts. Keep the token file in place for Compose even after use. If registration expires, replace the token file and recreate the container. If a credential is lost or compromised, select **Revoke** for that worker and stop the old project. Register in a new project with a new token. Verify that the revoked ID cannot reconnect. Revocation does not delete local files or disable other workers in the pool.
+**Recovery:** The worker stores its credential in the Compose `state` volume. Do not share or delete it during normal restarts. Keep the token file in place for Compose even after use. If registration expires, replace the token file and recreate the container. If a credential is lost or compromised, select **Delete worker** in **Worker Pools** and stop the old project. Register in a new project with a new token. Deleting a worker disconnects it and revokes its credential. It does not delete local files or disable other workers in the pool.
 
-The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, revoke workers, stop Compose and preserve the Durable Object storage.
+**Delete a pool:** In **Chat Management**, remove any tool permissions that refer to the pool. In **Worker Pools**, delete its workers, then select **Delete pool** and confirm. Unused registration tokens for that pool stop working, even if you create a pool with the same name.
+
+The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, delete workers, stop Compose and preserve the Durable Object storage.
 
 ### Credentials and Device Login
 
