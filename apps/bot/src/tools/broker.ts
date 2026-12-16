@@ -240,7 +240,12 @@ export class ToolBroker extends DurableObject {
     const worker = this.#workers(pool).find(
       (w) => w.online && w.tools.includes(tool) && w.active < w.capacity,
     )
-    const result = this.#jobs.assign(call, worker?.id)
+    // Derive a stable workspace key without sending the Telegram chat ID to the worker.
+    const workspace =
+      worker?.tools.includes("bash") || worker?.tools.includes("edit")
+        ? this.env.CHATS.idFromName(`workspace:${worker.id}:${chatId}`).toString()
+        : undefined
+    const result = this.#jobs.assign(call, worker?.id, workspace)
     // Also expire the stored lease if the waiting invocation is interrupted.
     await this.#jobs.scheduleExpiry()
     return result

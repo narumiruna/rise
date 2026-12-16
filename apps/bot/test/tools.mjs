@@ -5,12 +5,18 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
+import { computer } from "../../../worker/computer.mjs"
 import { enroll, session, settings } from "../../../worker/worker.mjs"
 
 export function toolCompletion({ role, content }) {
   if (role !== "user" || !content.startsWith("test-tool:")) return
   const name = content.split(":")[1]
-  const args = name === "write" ? { path: "report.txt", content: "new file" } : { path: "note.txt" }
+  const args = {
+    write: { path: "report.txt", content: "new file" },
+    edit: { path: "report.txt", oldText: "new", newText: "edited" },
+    bash: { command: "cat report.txt | tee note.txt" },
+    read: { path: "note.txt" },
+  }[name]
   const tool = {
     index: 0,
     id: "call_repeatable",
@@ -107,7 +113,7 @@ export function registerWorkerTests({
     assert.equal((await register(expired)).status, 401)
     await grant(310, "read", "home", 400)
     await admin(310, "approve")
-    await grant(310, "bash", "home", 400)
+    await grant(310, "exec", "home", 400)
     await grant(310, "read", "missing", 400)
     assert.deepEqual((await grant(310, "read", "home")).grants, [
       { chatId: 310, tool: "read", pool: "home" },
@@ -229,6 +235,40 @@ export function registerWorkerTests({
     assert.ok(!requests.at(-1).tools?.length)
   })
 
+  test("a local Computer worker handles granted Pi tools and separates chats", async (t) => {
+    await restart("worker-computer")
+    const dir = await mkdtemp(join(tmpdir(), "rise-bridge-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const config = await computer((await runtime().ready).origin, dir)
+    const token = join(dir, "registration-token")
+    await writeFile(token, await issue("default"))
+    const credential = await enroll(config.origin, join(dir, ".rise-credential"), token)
+    privateMarkers.push(credential)
+    const running = session(config, credential)
+    for (let i = 0; i < 100 && !(await api()).workers[0].online; i++) await wait(20)
+    const worker = (await api()).workers[0]
+    assert.ok(worker.online)
+    assert.deepEqual(worker.tools, ["bash", "read", "write", "edit"])
+    await admin(319, "approve")
+    await admin(320, "approve")
+    for (const tool of worker.tools) await grant(319, tool, "default")
+    await grant(320, "read", "default")
+    for (const [i, tool] of ["write", "edit", "bash", "read"].entries()) {
+      await send(319, i + 1, `test-tool:${tool}`)
+      const reply = await delivered(319, i + 1)
+      assert.equal((await api()).jobs[0].status, "succeeded", reply.text)
+      if (i >= 2) assert.equal(reply.text, "Pi says edited file")
+    }
+    await send(320, 1, "test-tool:read")
+    assert.match((await delivered(320, 1)).text, /not found/)
+    assert.deepEqual(
+      requests.at(-1).tools.map((tool) => tool.function.name),
+      ["read"],
+    )
+    await api({ action: "revoke", id: worker.id })
+    assert.ok(await running)
+  })
+
   test("broker checks exact pool, tool, free capacity and current lease before returning to the original chat", async (t) => {
     await restart("worker-routing")
     await api({ action: "create", pool: "compute", description: "" })
@@ -264,9 +304,10 @@ export function registerWorkerTests({
 
   test("a worker disconnect or partial write leaves an unknown outcome and no automatic replay", async (t) => {
     await restart("worker-writes")
-    const { ws } = await connect(t, "default", ["write"])
+    const mutating = ["write", "edit", "bash"]
+    const { ws } = await connect(t, "default", mutating)
     await admin(315, "approve")
-    await grant(315, "write", "default")
+    for (const tool of mutating) await grant(315, tool, "default")
     const { ACCESS, BROKER } = await runtime().getBindings("rise")
     const access = ACCESS.getByName("admin")
     const stub = BROKER.getByName("tools")
@@ -291,7 +332,9 @@ export function registerWorkerTests({
     )
     assert.match((await writing).output, /unknown/)
     assert.match((await stub.run(call)).output, /unknown/)
-    assert.match((await stub.run({ ...call, callId: "again" })).output, /unknown/)
+    for (const tool of mutating) {
+      assert.match((await stub.run({ ...call, tool, callId: "again" })).output, /unknown/)
+    }
     assert.equal((await api()).jobs.length, 1)
     const next = receive(ws, "job")
     const second = stub.run({ ...call, updateId: 2 })

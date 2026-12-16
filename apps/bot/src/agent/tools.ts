@@ -1,5 +1,5 @@
 import { defineTool } from "@earendil-works/pi-durable"
-import { type FileTool, fileTools } from "@narumitw/rise-contracts"
+import { canModifyFiles, type FileTool, fileTools } from "@narumitw/rise-contracts"
 import type { Snapshot } from "./models"
 
 export type ToolJob = {
@@ -13,7 +13,18 @@ const pathLimit = 512
 const queryLimit = 256
 const path = { type: "string", minLength: 1, maxLength: pathLimit }
 const fileBytes = 64 * 1024
+const text = { type: "string", maxLength: fileBytes }
+const commandLimit = 4096
 const definitions = {
+  bash: {
+    description:
+      "Run a just-bash command in a virtual /workspace. No network, native binaries or host files. Can change or delete files.",
+    properties: { command: { type: "string", minLength: 1, maxLength: commandLimit } },
+  },
+  edit: {
+    description: "Replace one unique occurrence of oldText with newText in a UTF-8 file.",
+    properties: { path, oldText: { ...text, minLength: 1 }, newText: text },
+  },
   read: {
     description: "Read a UTF-8 text file (up to 64 KiB).",
     properties: { path },
@@ -25,14 +36,32 @@ const definitions = {
   write: {
     description:
       "Create a new UTF-8 text file (up to 64 KiB). The parent directory must exist. Never overwrites.",
-    properties: { path, content: { type: "string", maxLength: fileBytes } },
+    properties: { path, content: text },
   },
 }
 
 // Check before Pi coerces non-string arguments. The schema also rejects extra fields.
 function prepare(tool: FileTool, args: unknown) {
   if (!args || typeof args !== "object") throw new Error("Expected file arguments")
-  const { path, query, content } = args as Record<string, unknown>
+  const { path, query, content, command, oldText, newText } = args as Record<string, unknown>
+  if (tool === "bash") {
+    if (
+      typeof command !== "string" ||
+      !command.trim() ||
+      command.length > commandLimit ||
+      command.includes("\0")
+    )
+      throw new Error("Expected a command of 1–4096 characters")
+    return args
+  }
+  if (
+    tool === "edit" &&
+    (typeof oldText !== "string" ||
+      !oldText ||
+      typeof newText !== "string" ||
+      new TextEncoder().encode(oldText + newText).length > fileBytes)
+  )
+    throw new Error("Expected replacement text up to 64 KiB")
   if (
     typeof path !== "string" ||
     path.length > pathLimit ||
@@ -66,7 +95,7 @@ export function workspaceTools(env: Env, active: () => ToolJob | undefined) {
         additionalProperties: false,
       },
       prepareArguments: (args) => prepare(name, args),
-      replay: name === "write" ? "unsafe" : "safe",
+      replay: canModifyFiles(name) ? "unsafe" : "safe",
       async execute(args, api) {
         const job = active()
         const grant = job?.model.grants?.find((g) => g.chatId === job.chatId && g.tool === name)

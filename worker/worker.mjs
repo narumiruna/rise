@@ -57,8 +57,8 @@ export async function enroll(
   return credential
 }
 
-class ToolError extends Error {}
-class UnknownWrite extends Error {}
+export class ToolError extends Error {}
+export class UnknownWrite extends Error {}
 
 function safeName(name) {
   return (
@@ -248,14 +248,16 @@ export async function session(config, credential, root = "/workspace") {
       controller.signal,
       AbortSignal.timeout(Math.min(remaining, 15000)),
     ])
-    const task = execute(root, tools, tool, args, signal)
+    const task = (
+      config.execute ? config.execute(message, signal) : execute(root, tools, tool, args, signal)
+    )
       .then((output) => {
         if (!signal.aborted) send({ ...result, ok: true, output })
       })
       .catch((error) => {
         if (signal.aborted) return
         if (error instanceof UnknownWrite)
-          return send({ ...result, ok: false, unknown: true, output: "Write outcome unknown" })
+          return send({ ...result, ok: false, unknown: true, output: "Tool outcome unknown" })
         const output = error instanceof ToolError ? error.message : "File operation failed"
         send({ ...result, ok: false, output })
       })
@@ -272,17 +274,20 @@ export async function session(config, credential, root = "/workspace") {
   return ready
 }
 
+export async function connect(config, credential) {
+  let backoff = 1000
+  while (true) {
+    if (await session(config, credential)) backoff = 1000
+    console.log("Worker disconnected; retrying")
+    await delay(backoff)
+    backoff = Math.min(backoff * 2, 30000)
+  }
+}
+
 if (import.meta.main) {
   try {
     const config = settings(process.env)
-    const credential = await enroll(config.origin)
-    let backoff = 1000
-    while (true) {
-      if (await session(config, credential)) backoff = 1000
-      console.log("Worker disconnected; retrying")
-      await delay(backoff)
-      backoff = Math.min(backoff * 2, 30000)
-    }
+    await connect(config, await enroll(config.origin))
   } catch {
     console.error("Worker startup failed. Check configuration, permissions and enrollment.")
     process.exitCode = 1

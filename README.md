@@ -131,7 +131,7 @@ A worker runs on your own machine, such as a Mac mini. It connects to Rise over 
 
 Use only a dedicated directory containing files you intend to share. Do not mount a home directory, credentials, nested shares or files controlled by untrusted local processes. The worker excludes hidden paths, links and some common secret filenames, but does **not** redact file contents. In a group, all participants who can address the bot can use the granted tools.
 
-**Worker settings:** Edit `worker.env` and run `docker compose up -d` again. `RISE_NAME` defaults to `mac-mini`; `RISE_CAPACITY` allows 1–8 concurrent jobs (default 1). `RISE_TOOLS=read,grep` permits text reads and literal searches. To create files, set `RISE_TOOLS=read,grep,write`, allow the container to write to the destination directory and grant `write` separately in Rise. It cannot overwrite a file or create missing directories. There is no shell or code execution tool.
+**Docker worker settings:** Edit `worker.env` and run `docker compose up -d` again. `RISE_NAME` defaults to `mac-mini`; `RISE_CAPACITY` allows 1–8 concurrent jobs (default 1). `RISE_TOOLS=read,grep` permits text reads and literal searches. To create files, set `RISE_TOOLS=read,grep,write`, allow the container to write to the destination directory and grant `write` separately in Rise. It cannot overwrite a file or create missing directories. Docker workers do not support `bash` or `edit`.
 
 Paths are relative to `/workspace` (`./workspace` on the host). Files must be UTF-8 text up to 64 KiB. `grep` accepts a single-line query up to 256 characters; use `.` for the workspace root. It scans at most 1,000 entries, 16 levels and 4 MiB. Tool output is limited to 16,000 UTF-16 code units.
 
@@ -140,6 +140,25 @@ Paths are relative to `/workspace` (`./workspace` on the host). Files must be UT
 **Delete a pool:** In **Chat Management**, remove any tool permissions that refer to the pool. In **Worker Pools**, delete its workers, then select **Delete pool** and confirm. Unused registration tokens for that pool stop working, even if you create a pool with the same name.
 
 The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, delete workers, stop Compose and preserve the Durable Object storage.
+
+#### Local workerd trial
+
+Use this option **instead of Docker** to try [Cloudflare Computer](https://github.com/cloudflare/computer) on macOS or Linux. Each chat gets a separate SQLite-backed Durable Object on this machine. Its virtual `/workspace` does not mount the host's files or import an existing Docker workspace.
+
+1. Use Node.js 26 or later. Run `npm ci` at the repository root. Create a private directory outside the repository, for example `mkdir -m 700 "$HOME/rise-computer"`.
+2. In **Worker Pools**, create a separate pool and select **Add worker**. Save only `registration-token` in the new directory. Use just one workerd node in this pool so calls reach the same local storage.
+3. From the repository root, start the bridge and leave it running. Replace the URL with the origin of your Rise deployment.
+
+   ```sh
+   npm run worker:computer -- https://rise.example.com "$HOME/rise-computer"
+   ```
+
+4. Check that **workerd** is online. In **Chat Management → Tools**, explicitly grant a trusted private chat `bash`, `read`, `write` and `edit` for this pool. Save each grant. No chat gains access automatically.
+5. Ask the bot to create `note.txt` with `write`, replace a unique string with `edit`, then run `cat note.txt` with `bash`. Restart the bridge with the same command and ask it to use `read` to verify the contents. Check **Recent jobs** for each outcome.
+
+The experimental shell uses `just-bash` in a Dynamic Worker with outbound network access disabled. It cannot run host programs or native binaries. **A bash grant alone allows reading, changing and deleting files** in that chat's virtual workspace. This trial is not an OS sandbox for untrusted tenants. Use disposable data and monitor local disk space. The separate `write` tool only creates files. The `edit` tool requires exactly one match. Granting `edit` can also disclose file contents.
+
+The Node.js bridge keeps the credential in `.rise-credential` outside the virtual filesystem. It runs one job at a time in a fresh local `workerd` process. The Durable Object files in `.rise-computers/` survive restarts, chat resets and permission changes. Revoking the worker does not erase them. Keep the directory private and use a new directory for each registration.
 
 ### Credentials and Device Login
 

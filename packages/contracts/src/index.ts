@@ -53,8 +53,11 @@ export type ProviderAction =
   | { action: "cancel"; id: string; operationId: string }
   | { action: "setKey"; id: string; key: string; endpoint?: string }
 
-export const fileTools = ["read", "grep", "write"] as const
+export const fileTools = ["read", "grep", "write", "edit", "bash"] as const
 export type FileTool = (typeof fileTools)[number]
+export function canModifyFiles(tool: FileTool) {
+  return tool !== "read" && tool !== "grep"
+}
 export type ToolGrant = { chatId: number; tool: FileTool; pool: string }
 export type WorkerAction =
   | { action: "create"; pool: string; description: string }

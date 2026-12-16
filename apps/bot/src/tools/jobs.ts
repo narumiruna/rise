@@ -1,4 +1,4 @@
-import type { FileTool, WorkerSettings } from "@narumitw/rise-contracts"
+import { canModifyFiles, type FileTool, type WorkerSettings } from "@narumitw/rise-contracts"
 import type { Snapshot } from "../agent/models"
 
 export type Call = {
@@ -61,7 +61,7 @@ export class Jobs {
       .exec<Job>(`SELECT * FROM jobs WHERE status = 'running' AND ${where}`, ...values)
       .toArray()
     for (const job of jobs) {
-      this.#finish(job, job.tool === "write" ? "unknown" : status)
+      this.#finish(job, canModifyFiles(job.tool) ? "unknown" : status)
       if (job.workerId) {
         const socket = this.socket(job.workerId)
         try {
@@ -102,7 +102,7 @@ export class Jobs {
     this.#stop("chatId = ? AND updateId = ?", [id, update], "cancelled")
   }
 
-  async assign(call: Call, workerId?: string): Promise<Result> {
+  async assign(call: Call, workerId?: string, workspace?: string): Promise<Result> {
     const { sql, kv } = this.storage
     const { chatId, updateId, callId, pool, tool, model } = call
     const now = Date.now()
@@ -130,10 +130,10 @@ export class Jobs {
       return this.#outcome(existing.status)
     }
     if (
-      tool === "write" &&
+      canModifyFiles(tool) &&
       sql
         .exec(
-          "SELECT 1 FROM jobs WHERE chatId=? AND updateId=? AND tool='write' AND status='unknown' LIMIT 1",
+          "SELECT 1 FROM jobs WHERE chatId=? AND updateId=? AND status='unknown' LIMIT 1",
           chatId,
           updateId,
         )
@@ -175,9 +175,11 @@ export class Jobs {
       status,
     } satisfies Job
     try {
-      socket.send(JSON.stringify({ type: "job", id, lease, tool, args: call.args, deadline }))
+      socket.send(
+        JSON.stringify({ type: "job", id, lease, tool, args: call.args, deadline, workspace }),
+      )
     } catch {
-      return this.#finish(job, tool === "write" ? "unknown" : "failed")
+      return this.#finish(job, canModifyFiles(tool) ? "unknown" : "failed")
     }
     return this.#wait(job)
   }
@@ -229,7 +231,7 @@ export class Jobs {
       )
       .toArray()[0]
     if (!job) return
-    if (job.tool === "write" && !ok && message.unknown === true) this.#finish(job, "unknown")
+    if (canModifyFiles(job.tool) && !ok && message.unknown === true) this.#finish(job, "unknown")
     else this.#finish(job, ok ? "succeeded" : "failed", output)
   }
 }

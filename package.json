@@ -12,6 +12,7 @@
   ],
   "scripts": {
     "start": "npm run dev",
+    "worker:computer": "node worker/computer.mjs",
     "dev": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false wrangler dev",
     "deploy": "node scripts/deploy.mjs",
     "webhook": "node scripts/webhook.mjs",
@@ -28,7 +29,11 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@changesets/cli": "3.1.0",
+    "@cloudflare/computer": "0.11.6",
+    "esbuild": "0.28.2",
+    "just-bash": "3.6.4",
     "typescript": "5.9.3",
+    "workerd": "1.20261208.1",
     "wrangler": "4.173.1"
   }
 }
