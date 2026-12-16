@@ -1,6 +1,7 @@
 import type { Change, Chat } from "@narumitw/rise-contracts"
 import { Badge, Button, Code, Flex, Heading, Text, TextField } from "@radix-ui/themes"
 import { useRef, useState } from "react"
+import { type MessageId, useMessage } from "./i18n"
 import "./chat-access.css"
 
 export function ChatAccess({
@@ -12,12 +13,13 @@ export function ChatAccess({
   busy: boolean
   onChange(change: Change): Promise<boolean>
 }) {
+  const t = useMessage()
   const input = useRef<HTMLInputElement>(null)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<MessageId>()
   return (
     <section className="chat-access">
       <Heading as="h2" size="4" mb="2">
-        聊天室權限
+        {t("chats.title")}
       </Heading>
       <div className="settings-section__body">
         <form
@@ -28,7 +30,7 @@ export function ChatAccess({
             const id = Number(value)
             const duplicate = chats.some((chat) => chat.id === id)
             if (!/^-?[1-9]\d*$/.test(value) || !Number.isSafeInteger(id) || duplicate) {
-              setError(duplicate ? "此聊天室已在清單中。" : "請輸入有效的 Telegram 聊天室 ID。")
+              setError(duplicate ? "chats.duplicate" : "chats.invalidId")
               input.current?.focus()
               return
             }
@@ -37,12 +39,11 @@ export function ChatAccess({
           }}
         >
           <Text as="p" id="access-id-hint" className="prose" size="2" color="gray">
-            私聊傳送 /id，群組傳送 /id@你的機器人名稱，將回覆中的 chat_id 填入下方。群組 ID
-            請保留負號。
+            {t("chats.hint")}
           </Text>
           <Flex align="end" gap="2" wrap="wrap">
             <label htmlFor="access-id-input">
-              聊天室 ID
+              {t("chats.id")}
               <TextField.Root
                 id="access-id-input"
                 ref={input}
@@ -53,27 +54,27 @@ export function ChatAccess({
                 readOnly={busy}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? "access-id-hint access-id-error" : "access-id-hint"}
-                onChange={() => setError("")}
+                onChange={() => setError(undefined)}
               />
             </label>
             <Button type="submit" disabled={busy}>
-              核准聊天室
+              {t("chats.approve")}
             </Button>
           </Flex>
           {error && (
             <Text as="p" id="access-id-error" role="alert" color="red" size="2">
-              {error}
+              {t(error)}
             </Text>
           )}
         </form>
         {!chats.length ? (
           <Text as="p" color="gray">
-            尚未核准任何聊天室。
+            {t("chats.empty")}
           </Text>
         ) : (
           <>
             <Text className="chat-access-hint" size="2">
-              可左右捲動表格查看操作。
+              {t("chats.scroll")}
             </Text>
             <section
               className="chat-access-scroll"
@@ -82,13 +83,15 @@ export function ChatAccess({
               tabIndex={0}
             >
               <table>
-                <caption id="access-caption">已核准的聊天室（{chats.length}）</caption>
+                <caption id="access-caption">
+                  {t("chats.approvedCount", { count: chats.length })}
+                </caption>
                 <thead>
                   <tr>
-                    <th scope="col">聊天室 ID</th>
-                    <th scope="col">類型</th>
-                    <th scope="col">狀態</th>
-                    <th scope="col">操作</th>
+                    <th scope="col">{t("chats.id")}</th>
+                    <th scope="col">{t("chats.type")}</th>
+                    <th scope="col">{t("chats.status")}</th>
+                    <th scope="col">{t("chats.actions")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -99,10 +102,10 @@ export function ChatAccess({
                           {id}
                         </Code>
                       </th>
-                      <td>{id > 0 ? "私聊" : "群組"}</td>
+                      <td>{t(id > 0 ? "chats.private" : "chats.group")}</td>
                       <td>
                         <Badge color={paused ? "gray" : "green"}>
-                          {paused ? "已暫停" : "已啟用"}
+                          {t(paused ? "chats.paused" : "common.enabled")}
                         </Badge>
                       </td>
                       <td>
@@ -111,22 +114,24 @@ export function ChatAccess({
                             type="button"
                             variant="soft"
                             disabled={busy}
-                            aria-label={`${paused ? "恢復" : "暫停"} ${id}`}
+                            aria-label={t(paused ? "chats.resumeLabel" : "chats.pauseLabel", {
+                              id: String(id),
+                            })}
                             onClick={() => onChange({ id, action: paused ? "resume" : "pause" })}
                           >
-                            {paused ? "恢復" : "暫停"}
+                            {t(paused ? "chats.resume" : "chats.pause")}
                           </Button>
                           <Button
                             type="button"
                             variant="outline"
                             color="red"
                             disabled={busy}
-                            aria-label={`撤銷 ${id}`}
+                            aria-label={t("chats.revokeLabel", { id: String(id) })}
                             onClick={async () => {
                               if (await onChange({ id, action: "revoke" })) input.current?.focus()
                             }}
                           >
-                            撤銷
+                            {t("chats.revoke")}
                           </Button>
                         </Flex>
                       </td>

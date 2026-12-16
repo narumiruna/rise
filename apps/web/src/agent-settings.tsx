@@ -9,6 +9,7 @@ import { ChevronRightIcon, LayersIcon } from "@radix-ui/react-icons"
 import { Dialog } from "@radix-ui/themes"
 import { type ReactNode, useEffect, useState } from "react"
 import type { CustomDraft } from "./custom-provider"
+import { type Notice, useMessage } from "./i18n"
 import { ModelPolicy, sameModel } from "./model-policy"
 import { ProviderIcon } from "./provider-icon"
 import { ProviderManager } from "./provider-manager"
@@ -16,7 +17,7 @@ import "./agent-settings.css"
 
 export type ProviderActions = {
   busy: boolean
-  onProvider(action: ProviderAction, message?: string): Promise<boolean>
+  onProvider(action: ProviderAction, message?: Notice): Promise<boolean>
   onCheck(provider: AgentProvider): void
   onDiscover(provider: AgentProvider, receive: (modelIds: string[]) => void): void
 }
@@ -37,6 +38,7 @@ export function AgentSettingsForm({
   notice: ReactNode
   onSave(policy: AgentPolicy): Promise<boolean>
 }) {
+  const t = useMessage()
   const { providers, current, allowed, thinkingLevel, login } = settings
   const [drafts, setDrafts] = useState(new Map<string, CustomDraft>())
   const [draft, setDraft] = useState<AgentPolicy>()
@@ -85,12 +87,17 @@ export function AgentSettingsForm({
               <LayersIcon aria-hidden />
             </span>
             <span className="provider-counts">
-              <strong>供應商與可用模型</strong>
+              <strong>{t("providers.title")}</strong>
               <span>
-                已設定 {connected.length} 個供應商 · {available.length} 個可用模型
+                {t("models.providerCounts", {
+                  providers: connected.length,
+                  models: available.length,
+                })}
               </span>
-              {login && login.state !== "failed" && <span>返回 {login.provider} 完成授權</span>}
-              {drafts.size > 0 && <span>有尚未儲存的供應商草稿</span>}
+              {login && login.state !== "failed" && (
+                <span>{t("models.finishAuthorization", { provider: login.provider })}</span>
+              )}
+              {drafts.size > 0 && <span>{t("models.unsavedDrafts")}</span>}
             </span>
             <span className="provider-icons">
               {connected.slice(0, 3).map((p) => (

@@ -136,7 +136,13 @@ export function registerProviderTests({
     assert.deepEqual(initial.allowed, [gemma])
     assert.equal(initial.encryptionAvailable, false)
     assert.equal(initial.providers.find((p) => p.id === gemma.provider).source, "binding")
-    assert.ok(initial.providers.find((p) => p.id === "github-copilot").unavailable)
+    assert.match(
+      initial.providers.find((p) => p.id === "github-copilot").unavailable,
+      /GitHub account/,
+    )
+    for (const provider of initial.providers) {
+      if (provider.unavailable) assert.doesNotMatch(provider.unavailable, /\p{Script=Han}/u)
+    }
     assert.ok(initial.providers.find((p) => p.id === "kimi-coding").oauth)
     assert.deepEqual(
       initial.providers
@@ -290,6 +296,11 @@ export function registerProviderTests({
     )
     discovery = "normal"
     assert.equal((await check(custom.id)).configured, false)
+    await restart("custom", encryption)
+    assert.equal(
+      (await api("")).providers.find((p) => p.id === custom.id).unavailable,
+      "The administrator has not approved this endpoint’s origin.",
+    )
     await action({ action: "remove", id: custom.id })
   })
 

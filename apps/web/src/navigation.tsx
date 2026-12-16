@@ -2,13 +2,15 @@ import { ChatBubbleIcon, CubeIcon, ExitIcon, HamburgerMenuIcon } from "@radix-ui
 import { Button, Text } from "@radix-ui/themes"
 import { useEffect, useRef, useState } from "react"
 import { BrandIcon } from "./brand-icon"
+import { useMessage, usePageTitle } from "./i18n"
+import { LanguageSelect } from "./i18n/language-select"
 import { ShieldIcon } from "./security-icons"
 
-export const securityPage = { id: "Security", title: "安全設定", icon: ShieldIcon } as const
+export const securityPage = { id: "Security", titleId: "nav.security", icon: ShieldIcon } as const
 
 const pages = [
-  { id: "Chats", title: "聊天管理", icon: ChatBubbleIcon },
-  { id: "Model Providers", title: "模型設定", icon: CubeIcon },
+  { id: "Chats", titleId: "nav.chats", icon: ChatBubbleIcon },
+  { id: "Model Providers", titleId: "nav.models", icon: CubeIcon },
   securityPage,
 ] as const
 
@@ -50,25 +52,24 @@ export function SideNavigation({
   busy: boolean
   onSignOut(): void
 }) {
+  const t = useMessage()
+  usePageTitle(page.titleId)
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Reset navigation only on page changes, not language changes.
   useEffect(() => {
-    document.title = `${page.title} · Rise`
     setOpen(false)
     document.getElementById("page-heading")?.focus({ preventScroll: true })
     window.scrollTo(0, 0)
-    return () => {
-      document.title = "聊天室管理 · Rise"
-    }
   }, [page])
 
   return (
-    <aside className="sidebar" aria-label="管理導覽">
+    <aside className="sidebar" aria-label={t("nav.admin")}>
       <Button
         className="mobile-menu"
         variant="ghost"
-        aria-label="管理選單"
+        aria-label={t("nav.menu")}
         ref={trigger}
         aria-controls="section-navigation"
         aria-expanded={open}
@@ -83,13 +84,13 @@ export function SideNavigation({
             Rise
           </Text>
           <Text className="brand-caption" color="gray" size="2">
-            管理介面
+            {t("nav.caption")}
           </Text>
         </div>
       </div>
       <nav
         id="section-navigation"
-        aria-label="管理區段"
+        aria-label={t("nav.sections")}
         data-open={open}
         onKeyDown={(event) => {
           if (event.key === "Escape" && open) {
@@ -122,9 +123,10 @@ export function SideNavigation({
             }}
           >
             <item.icon aria-hidden />
-            {item.title}
+            {t(item.titleId)}
           </a>
         ))}
+        <LanguageSelect />
       </nav>
       <div className="sidebar-garden" aria-hidden="true" />
       <Button
@@ -134,7 +136,7 @@ export function SideNavigation({
         disabled={busy}
         onClick={onSignOut}
       >
-        <ExitIcon aria-hidden /> 登出
+        <ExitIcon aria-hidden /> {t("nav.signOut")}
       </Button>
     </aside>
   )

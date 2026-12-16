@@ -5,9 +5,34 @@ body {
   background: var(--surface-main);
   color: var(--ink);
 }
+.language-select {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--forest);
+}
+.language-select select {
+  padding-inline: 0.625rem;
+  min-block-size: 2.75rem;
+  border: 1px solid var(--surface-line);
+  border-radius: 0.625rem;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.sidebar .language-select {
+  margin-block-start: 0.75rem;
+  padding-inline: 0.875rem;
+}
+.sidebar .language-select select {
+  flex: 1;
+  font-size: inherit;
+}
 .admin-shell {
   display: grid;
-  grid-template-columns: clamp(13.25rem, 16.7vw, 15.75rem) minmax(0, 1fr);
+  grid-template-columns: clamp(15rem, 16.7vw, 15.75rem) minmax(0, 1fr);
   min-block-size: 100dvh;
 }
 .admin-shell main {
@@ -101,6 +126,7 @@ body {
   text-decoration: none;
 }
 .sidebar svg {
+  flex: none;
   inline-size: 1.25rem;
   block-size: 1.25rem;
 }
@@ -135,6 +161,10 @@ body {
   font-size: 0.875rem;
 }
 @media (width > 48rem) {
+  .sidebar .language-select {
+    display: grid;
+    padding-inline: 1.0625rem;
+  }
   .sidebar-brand .rt-Text:first-child {
     font-size: 1.5rem;
   }

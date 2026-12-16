@@ -50,12 +50,15 @@ const transports = new Set([
   "openai-codex-responses",
 ])
 const reasons = new Map([
-  ["github-copilot", "Pi 的登入流程可能變更 GitHub 帳號的模型政策，這裡不會自動執行。"],
-  ["cloudflare-ai-gateway", "需要另設 Cloudflare 帳號和 Gateway。"],
-  ["azure", "需要 Azure 部署端點。"],
-  ["google-ai-ultra", "需要應用程式專屬的 Google OAuth client。"],
-  ["google-vertex", "需要 Google Cloud 專案與地區設定。"],
-  ["amazon-bedrock", "需要 AWS 簽署與區域設定。"],
+  [
+    "github-copilot",
+    "Rise does not start Pi sign-in automatically because it could change the model policy for your GitHub account.",
+  ],
+  ["cloudflare-ai-gateway", "A Cloudflare account and a separate AI Gateway setup are required."],
+  ["azure", "An Azure deployment endpoint is required."],
+  ["google-ai-ultra", "An app-specific Google OAuth client is required."],
+  ["google-vertex", "A Google Cloud project and region are required."],
+  ["amazon-bedrock", "AWS request signing and a region are required."],
 ])
 
 function supported(model: Model<Api>) {
@@ -86,9 +89,9 @@ function describe(id: string): CatalogEntry {
   const unavailable =
     reasons.get(id) ??
     (!chat.length
-      ? "沒有可用的聊天模型。"
+      ? "No chat models are available."
       : !models.length
-        ? "Workers 尚未整合此供應商的傳輸協定。"
+        ? "This Worker does not yet support this provider’s transport protocol."
         : undefined)
   return {
     id,

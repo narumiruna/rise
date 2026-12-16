@@ -83,7 +83,9 @@ Use `/stats` to check the message count and `/reset` to start a new conversation
 
 ## Configuration
 
-The admin interface uses Traditional Chinese. This guide uses English translations of its labels.
+Choose **Language** on the sign-in page or in the navigation menu to switch between English, Traditional Chinese (Taiwan) and Japanese without reloading. Rise remembers your choice in this browser, even after sign-out. If storage is blocked, the choice lasts until you reload.
+
+Without a saved choice, Rise uses the first supported browser language. All Chinese variants use Traditional Chinese (Taiwan). If no language matches or a translation is missing, Rise uses Traditional Chinese (Taiwan). The Worker sends provider availability explanations in English regardless of the selected language. This setting does not change Telegram replies.
 
 All approved chats share the provider account and its costs.
 
@@ -196,6 +198,10 @@ curl -sS http://127.0.0.1:8787/telegram/RiseBot \
 ```
 
 Change `update_id` and `message_id` for each new update. Use `npm test` for local AI conversations. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
+
+### Admin translations
+
+Edit the ICU messages in `apps/web/src/i18n/locales/{en,zh-TW,ja}.json`. Use the same IDs and placeholder names in all three files. To add a language, add its JSON file, register its name and browser matching in `locale.ts`, and import the catalog in `messages.ts`. Add detection and formatting cases to `apps/web/test/i18n.mjs` and run `npm test --workspace apps/web`.
 
 ### Git Hooks
 

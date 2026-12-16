@@ -88,7 +88,7 @@ export class Providers {
         missingSecret: null,
         unavailable: approvedEndpoint(config.endpoint, this.#origins)
           ? undefined
-          : "此端點不在管理員核准的來源清單中。",
+          : "The administrator has not approved this endpoint’s origin.",
         models: config.modelIds.map((id) => ({ id, name: id, thinkingLevels: ["off"] })),
       }
     }

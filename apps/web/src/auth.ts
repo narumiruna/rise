@@ -1,4 +1,5 @@
 import type { AdminStatus, AgentSettings, Chat, PasskeyAction } from "@narumitw/rise-contracts"
+import type { MessageId } from "./i18n"
 
 export type Access = {
   tokenEnabled: boolean
@@ -71,25 +72,23 @@ export async function passkey(action: PasskeyAction, name?: string) {
   return auth("verify", { ...action, credential: credential.toJSON(), name })
 }
 
-export const expired = "登入已失效，請重新登入。"
-export const recovery =
-  "若所有通行金鑰都無法使用，請由具備 Cloudflare 部署權限的人員更換 ADMIN_TOKEN 並重新部署，即可重新啟用管理金鑰。"
+export const expired = "auth.sessionExpired"
+export const recovery = "auth.recovery"
 
-export function authError(err: unknown) {
+export function authError(err: unknown): MessageId {
   if (err instanceof DOMException) {
-    if (err.name === "InvalidStateError") return "此裝置已有通行金鑰，請改用其他裝置或密碼管理器。"
-    if (err.name === "SecurityError")
-      return "無法在此網址驗證通行金鑰，請確認管理網址與 HTTPS 設定。"
-    if (err.name === "NotSupportedError") return "此裝置不支援這項驗證，請改用其他裝置。"
-    return "已取消、驗證逾時或找不到通行金鑰。請重試或改用其他裝置。"
+    if (err.name === "InvalidStateError") return "auth.alreadyRegistered"
+    if (err.name === "SecurityError") return "auth.invalidOrigin"
+    if (err.name === "NotSupportedError") return "auth.unsupported"
+    return "auth.cancelled"
   }
   if (err instanceof Response) {
-    if (err.status === 400) return "資料格式有誤，請檢查輸入後重試。"
-    if (err.status === 403) return "驗證失敗或已逾時，請確認金鑰後重試。"
-    if (err.status === 409) return "金鑰已存在或設定已變更，請確認目前狀態後再試。"
-    if (err.status === 429) return "嘗試次數過多，請稍後再試。"
+    if (err.status === 400) return "auth.invalidInput"
+    if (err.status === 403) return "auth.verificationFailed"
+    if (err.status === 409) return "auth.conflict"
+    if (err.status === 429) return "auth.rateLimited"
   }
-  return "無法確認操作結果，請檢查目前狀態後再試。"
+  return "auth.unknownResult"
 }
 
 export function shouldRefresh(err: unknown) {

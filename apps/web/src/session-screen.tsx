@@ -15,11 +15,13 @@ import {
   shouldRefresh,
 } from "./auth"
 import { BrandIcon } from "./brand-icon"
+import { type MessageId, useMessage, usePageTitle } from "./i18n"
+import { LanguageSelect } from "./i18n/language-select"
 import { PasskeyIcon } from "./security-icons"
 import { TokenField, takeToken } from "./token-field"
 import "./session-screen.css"
 
-export type SignedOut = { status?: AdminStatus; message?: string }
+export type SignedOut = { status?: AdminStatus; message?: MessageId }
 
 export function SessionScreen({
   initial,
@@ -28,17 +30,19 @@ export function SessionScreen({
   initial: SignedOut
   onSignIn(session: Dashboard): void
 }) {
+  const t = useMessage()
+  usePageTitle("auth.title")
   const [status, setStatus] = useState(initial.status)
   const [busy, setBusy] = useState(!initial.status)
-  const [error, setError] = useState(initial.message ?? "")
+  const [error, setError] = useState(initial.message)
   const [useToken, setUseToken] = useState(false)
   const hasPasskey = status?.hasPasskeys && canVerify
   const tokenForm = status?.tokenEnabled && (!hasPasskey || useToken)
 
   const load = useCallback(
-    async (result?: AdminStatus, message = "") => {
+    async (result?: AdminStatus, message?: MessageId) => {
       setBusy(true)
-      setError("")
+      setError(undefined)
       try {
         const next = result ?? (await auth("status"))
         if (!next.session) {
@@ -59,7 +63,7 @@ export function SessionScreen({
         const unauthorized = err instanceof Response && err.status === 401
         const current = unauthorized ? await auth("status").catch(() => undefined) : undefined
         setStatus(current?.session === null ? current : undefined)
-        setError(unauthorized ? expired : "無法讀取登入狀態或管理資料，請重試。")
+        setError(unauthorized ? expired : "auth.loadFailed")
       } finally {
         setBusy(false)
       }
@@ -74,7 +78,7 @@ export function SessionScreen({
   async function signIn(token?: string) {
     if (busy) return
     setBusy(true)
-    setError("")
+    setError(undefined)
     try {
       const next =
         token === undefined ? await passkey({ action: "login" }) : await auth("token", { token })
@@ -82,7 +86,7 @@ export function SessionScreen({
     } catch (err) {
       const message =
         token !== undefined && err instanceof Response && err.status === 403
-          ? "管理金鑰無效或已停用，請確認後重試。"
+          ? "auth.invalidToken"
           : authError(err)
       if (shouldRefresh(err)) {
         setStatus(undefined)
@@ -101,21 +105,20 @@ export function SessionScreen({
         <header>
           <BrandIcon />
           <Heading as="h1" id="current-section-heading">
-            Rise 聊天室管理
+            {t("auth.heading")}
           </Heading>
         </header>
+        <LanguageSelect />
         {status && (
           <p id="login-hint">
-            {!canVerify &&
-              status.hasPasskeys &&
-              "此瀏覽器無法使用通行金鑰，請更新瀏覽器或改用其他裝置。"}
+            {!canVerify && status.hasPasskeys && <>{t("auth.browserUnsupported")} </>}
             {!status.tokenEnabled
-              ? "管理金鑰已停用，僅限通行金鑰登入。"
+              ? t("auth.passkeyOnly")
               : !status.hasPasskeys
-                ? "第一次使用 Rise？請用部署時設定的管理金鑰登入。"
+                ? t("auth.firstUse")
                 : tokenForm
-                  ? "請使用部署時設定的管理金鑰登入。"
-                  : "使用通行金鑰登入，或改用部署時設定的管理金鑰。"}
+                  ? t("auth.tokenHint")
+                  : t("auth.passkeyHint")}
           </p>
         )}
         {error && (
@@ -123,7 +126,7 @@ export function SessionScreen({
             <Callout.Icon>
               <ExclamationTriangleIcon />
             </Callout.Icon>
-            <Callout.Text>{error}</Callout.Text>
+            <Callout.Text>{t(error)}</Callout.Text>
           </Callout.Root>
         )}
         {tokenForm ? (
@@ -136,17 +139,17 @@ export function SessionScreen({
           >
             <TokenField busy={busy} hint="login-hint" />
             <Button type="submit" size="3" disabled={busy}>
-              {busy ? "登入中…" : "登入"}
+              {busy ? t("auth.signingIn") : t("auth.signIn")}
             </Button>
           </form>
         ) : hasPasskey ? (
           <Button type="button" size="3" disabled={busy} onClick={() => signIn()}>
             <PasskeyIcon />
-            使用通行金鑰登入
+            {t("auth.passkeySignIn")}
           </Button>
         ) : (
           <Button type="button" size="3" disabled={busy} onClick={() => load()}>
-            {busy ? "讀取中…" : "重試"}
+            {busy ? t("auth.loading") : t("auth.retry")}
           </Button>
         )}
         {hasPasskey && status.tokenEnabled && (
@@ -155,18 +158,20 @@ export function SessionScreen({
             disabled={busy}
             variant="ghost"
             onClick={() => {
-              setError("")
+              setError(undefined)
               setUseToken(!useToken)
               if (!useToken) requestAnimationFrame(() => document.getElementById("token")?.focus())
             }}
           >
-            {tokenForm ? "改用通行金鑰" : "改用管理金鑰"}
+            {tokenForm ? t("auth.usePasskey") : t("auth.useToken")}
           </Button>
         )}
         {status && !status.tokenEnabled && (
           <details>
-            <summary>無法使用通行金鑰？</summary>
-            <p>請先改用其他裝置登入。{recovery}</p>
+            <summary>{t("auth.noPasskey")}</summary>
+            <p>
+              {t("auth.otherDevice")} {t(recovery)}
+            </p>
           </details>
         )}
       </section>

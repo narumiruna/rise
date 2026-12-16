@@ -7,6 +7,7 @@ import type {
 import { CheckIcon, ChevronDownIcon, InfoCircledIcon } from "@radix-ui/react-icons"
 import { AlertDialog, Badge, Button, Flex, Text } from "@radix-ui/themes"
 import { useState } from "react"
+import { Message, type MessageId, useMessage } from "./i18n"
 import { ProviderIcon } from "./provider-icon"
 import "./model-policy.css"
 
@@ -18,34 +19,36 @@ function key(item: AgentModel) {
   return JSON.stringify([item.provider, item.modelId])
 }
 
-function describe(providers: AgentProvider[], item: AgentModel) {
+function describe(providers: AgentProvider[], item: AgentModel, t: ReturnType<typeof useMessage>) {
   const provider = providers.find((p) => p.id === item.provider)
   const model = provider?.models.find((m) => m.id === item.modelId)
   const issue = !provider
-    ? "找不到供應商"
+    ? t("policy.providerNotFound")
     : (provider.unavailable ??
-      (!model ? "找不到模型" : !provider.source ? "供應商未連線" : undefined))
+      (!model ? t("models.notFound") : !provider.source ? t("policy.disconnected") : undefined))
   return {
     provider: provider?.name ?? item.provider,
     name: model?.name ?? item.modelId,
     levels: model?.thinkingLevels ?? [],
     issue,
+    unavailable: provider?.unavailable,
     valid: !!model && !provider?.unavailable,
   }
 }
 
-const levels = new Map([
-  ["off", ["關閉", "不使用額外推理。"]],
-  ["minimal", ["極低", "優先縮短回覆時間。"]],
-  ["low", ["低", "適合簡短問答，回覆較快。"]],
-  ["medium", ["中", "兼顧回覆速度與推理深度。"]],
-  ["high", ["高", "適合複雜問題，可能需要較長時間。"]],
-  ["xhigh", ["極高", "加深推理，回覆時間可能更長。"]],
-  ["max", ["最高", "使用模型支援的最高推理等級。"]],
+const levels = new Map<string, [MessageId, MessageId]>([
+  ["off", ["policy.levelOff", "policy.hintOff"]],
+  ["minimal", ["policy.levelMinimal", "policy.hintMinimal"]],
+  ["low", ["policy.levelLow", "policy.hintLow"]],
+  ["medium", ["policy.levelMedium", "policy.hintMedium"]],
+  ["high", ["policy.levelHigh", "policy.hintHigh"]],
+  ["xhigh", ["policy.levelExtraHigh", "policy.hintExtraHigh"]],
+  ["max", ["policy.levelMax", "policy.hintMax"]],
 ])
 
-export function levelName(level: string) {
-  return levels.get(level)?.[0] ?? level
+export function levelName(level: string, t: ReturnType<typeof useMessage>) {
+  const entry = levels.get(level)
+  return entry ? t(entry[0]) : level
 }
 
 export function ModelPolicy({
@@ -65,16 +68,18 @@ export function ModelPolicy({
   onChange(policy?: AgentPolicy): void
   onSave(): void
 }) {
+  const t = useMessage()
   const [confirm, setConfirm] = useState(false)
   const { current, allowed, thinkingLevel } = policy
-  const saved = describe(settings.providers, settings.current)
-  const options = allowed.map((item) => ({ item, ...describe(settings.providers, item) }))
-  const selected = describe(settings.providers, current)
+  const saved = describe(settings.providers, settings.current, t)
+  const options = allowed.map((item) => ({ item, ...describe(settings.providers, item, t) }))
+  const selected = describe(settings.providers, current, t)
   const included = allowed.some((item) => sameModel(item, current))
   const levelCount = selected.levels.length
   const supported = selected.levels.includes(thinkingLevel)
   const fixed = supported && levelCount === 1
-  const placeholder = levelCount ? "請選擇推理等級" : "無可用等級"
+  const hint = levels.get(thinkingLevel)?.[1]
+  const placeholder = levelCount ? t("policy.chooseLevel") : t("policy.noLevels")
   const invalid = options.some(
     ({ item, valid, issue }) =>
       !valid || (issue && !settings.allowed.some((m) => sameModel(m, item))),
@@ -83,33 +88,42 @@ export function ModelPolicy({
   const switching = current.provider !== settings.current.provider
   const warning =
     selected.issue || !included
-      ? "目前選擇無法使用。請確認供應商連線，或加入可用的模型並改選。"
+      ? t("policy.selectionUnavailable")
       : !supported
-        ? "模型不支援此推理等級，請重新選擇。"
+        ? t("policy.unsupportedLevel")
         : invalid
-          ? "請到「供應商與可用模型」重新連線或移除無效項目。"
+          ? t("policy.invalidModels", { section: t("providers.title") })
           : undefined
 
   return (
-    <section className="model-panel" aria-label="Bot 模型設定">
+    <section className="model-panel" aria-label={t("policy.title")}>
       <header className="agent-summary">
         <div className="current-label" data-issue={!!saved.issue}>
-          {saved.issue ? "目前設定" : "目前使用"}
+          {saved.issue ? t("policy.currentSettings") : t("policy.inUse")}
         </div>
         <h2>{saved.name}</h2>
         <div className="current-meta">
           <span>{saved.provider}</span>
-          <span>推理等級：{levelName(settings.thinkingLevel)}</span>
+          <span>{t("policy.currentLevel", { level: levelName(settings.thinkingLevel, t) })}</span>
         </div>
         {saved.issue && (
           <Text as="p" color="orange" size="2" highContrast>
-            {saved.issue}。請重新連線或改選模型。
+            <Message
+              id="policy.reconnect"
+              values={{
+                issue: saved.unavailable ? (
+                  <span lang="en">{saved.issue}</span>
+                ) : (
+                  t("policy.issueSentence", { issue: saved.issue })
+                ),
+              }}
+            />
           </Text>
         )}
       </header>
       <form
         method="post"
-        aria-label="設定模型"
+        aria-label={t("policy.configureModel")}
         onSubmit={(event) => {
           event.preventDefault()
           if (!canSave) return
@@ -120,9 +134,13 @@ export function ModelPolicy({
         <div className="policy-fields">
           <div>
             <div className="model-label">
-              <label htmlFor="bot-model">Bot 模型</label>
+              <label htmlFor="bot-model">{t("policy.botModel")}</label>
               {levelCount > 0 && (
-                <span>{levelCount === 1 ? "固定等級" : `可選 ${levelCount} 個等級`}</span>
+                <span>
+                  {levelCount === 1
+                    ? t("policy.fixedLevel")
+                    : t("policy.levelCount", { count: levelCount })}
+                </span>
               )}
             </div>
             <div className="model-picker">
@@ -149,13 +167,23 @@ export function ModelPolicy({
               >
                 {!included && (
                   <option value={key(current)} disabled>
-                    {selected.provider} · {selected.name}（不在清單中）
+                    {t("policy.optionIssue", {
+                      provider: selected.provider,
+                      name: selected.name,
+                      issue: t("policy.notListed"),
+                    })}
                   </option>
                 )}
-                {options.map(({ item, provider, name, issue }) => (
-                  <option key={key(item)} value={key(item)} disabled={!!issue}>
-                    {provider} · {name}
-                    {issue && `（${issue}）`}
+                {options.map(({ item, provider, name, issue, unavailable }) => (
+                  <option
+                    key={key(item)}
+                    value={key(item)}
+                    disabled={!!issue}
+                    lang={unavailable ? "en" : undefined}
+                  >
+                    {issue
+                      ? t("policy.optionIssue", { provider, name, issue })
+                      : `${provider} · ${name}`}
                   </option>
                 ))}
               </select>
@@ -163,15 +191,19 @@ export function ModelPolicy({
             <p className="model-hint">{selected.provider}</p>
           </div>
           <div>
-            <label htmlFor="thinking-level">推理等級</label>
+            <label htmlFor="thinking-level">{t("policy.thinkingLevel")}</label>
             <div className="model-picker">
               <strong aria-hidden="true">
-                {supported ? levelName(thinkingLevel) : placeholder}
+                {supported ? levelName(thinkingLevel, t) : placeholder}
               </strong>
               {supported && levels.has(thinkingLevel) && (
                 <code aria-hidden="true">{thinkingLevel}</code>
               )}
-              {fixed ? <small>固定</small> : levelCount > 0 && <ChevronDownIcon aria-hidden />}
+              {fixed ? (
+                <small>{t("policy.fixed")}</small>
+              ) : (
+                levelCount > 0 && <ChevronDownIcon aria-hidden />
+              )}
               <select
                 id="thinking-level"
                 name="thinkingLevel"
@@ -187,14 +219,14 @@ export function ModelPolicy({
                 )}
                 {selected.levels.map((level) => (
                   <option key={level} value={level}>
-                    {levelName(level)}
+                    {levelName(level, t)}
                     {levels.has(level) && ` · ${level}`}
                   </option>
                 ))}
               </select>
             </div>
             <p id="level-hint" className="model-hint" role="status">
-              {fixed ? "此模型不支援調整推理等級。" : supported && levels.get(thinkingLevel)?.[1]}
+              {fixed ? t("policy.fixedHint") : supported && hint && t(hint)}
             </p>
           </div>
         </div>
@@ -206,14 +238,12 @@ export function ModelPolicy({
         <footer className="policy-footer">
           <div>
             <InfoCircledIcon aria-hidden />
-            {switching
-              ? "切換供應商會開始新對話，可能產生額外費用。"
-              : "所有聊天室從下一則訊息開始套用。"}
+            {switching ? t("policy.switchWarning") : t("policy.appliesNext")}
           </div>
           <Flex align="center" gap="3" wrap="wrap">
             {dirty && (
               <>
-                <Badge color="orange">尚未儲存</Badge>
+                <Badge color="orange">{t("common.unsaved")}</Badge>
                 <Button
                   variant="ghost"
                   color="gray"
@@ -221,33 +251,32 @@ export function ModelPolicy({
                   disabled={busy}
                   onClick={() => onChange()}
                 >
-                  取消變更
+                  {t("policy.discardChanges")}
                 </Button>
               </>
             )}
             <Button type="submit" disabled={!canSave}>
               <CheckIcon aria-hidden />
-              儲存設定
+              {t("policy.save")}
             </Button>
           </Flex>
         </footer>
       </form>
       <AlertDialog.Root open={active && confirm} onOpenChange={setConfirm}>
         <AlertDialog.Content maxWidth="28rem" className="provider-confirm">
-          <AlertDialog.Title>確定切換供應商？</AlertDialog.Title>
+          <AlertDialog.Title>{t("policy.confirmSwitch")}</AlertDialog.Title>
           <AlertDialog.Description>
-            將從 {saved.provider} 切換至 {selected.provider}
-            。所有聊天室都會開始新對話，新供應商也可能收取額外費用。
+            {t("policy.switchDescription", { from: saved.provider, to: selected.provider })}
           </AlertDialog.Description>
           <Flex justify="end" gap="3" mt="4" wrap="wrap">
             <AlertDialog.Cancel>
               <Button color="gray" variant="soft">
-                取消
+                {t("common.cancel")}
               </Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action>
               <Button disabled={!canSave} onClick={onSave}>
-                切換並儲存
+                {t("policy.switchAndSave")}
               </Button>
             </AlertDialog.Action>
           </Flex>
