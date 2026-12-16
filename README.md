@@ -4,7 +4,9 @@ Rise is a Telegram assistant on Cloudflare Workers. The React/Radix admin page a
 
 ## Architecture
 
-The Worker queues approved questions so Telegram doesn't have to wait for the model to answer.
+The Worker checks permissions with the shared `ChatAccess` Durable Object. It queues approved questions in the chat's `ChatSession` Durable Object so Telegram doesn't have to wait for the model.
+
+Each `ChatSession` runs Pi Durable on an alarm and stores both the queue and chat history in its own SQLite database.
 
 ```mermaid
 flowchart TB
@@ -14,24 +16,26 @@ flowchart TB
 
     subgraph DOs[Durable Objects]
         Access["ChatAccess (shared)"]
-        Session["ChatSession (per chat)"]
         Broker["ToolBroker (shared)"]
+        subgraph Session["ChatSession (per chat)"]
+            direction LR
+            Handler[Message handler] -->|Run on alarm| Pi[Pi Durable]
+            Handler <-->|Queue| DB[(SQLite)]
+            Pi <-->|Chat history| DB
+        end
     end
     Worker -->|Admin authentication and chat access| Access
     Worker -->|Queue approved questions| Session
     Access <-->|Login and refresh| OAuth[OAuth providers]
-    Access <-->|Policy check and credentials| Pi[Pi Durable]
-    Session <-->|Run agent on alarm| Pi
+    Access <-->|Policy checks and credentials| Session
     Session -->|sendMessage| Delivery[Telegram Bot API]
-
-    Access <-->|Manage pools and grants| Broker
-    Pi <-->|Authorized file tools| Broker
+    Session <-->|AI binding| AI[Workers AI]
+    Session <-->|HTTPS| External[Pi providers]
+    Session <-->|HTTPS| Custom[Approved custom endpoints]
+    Access <-->|Pool management and permission checks| Broker
+    Session <-->|File tool calls and results| Broker
     Local[Self-hosted worker] <-->|Outbound WebSocket| Broker
-    Local --> Files[(Local workspace)]
-    Pi <-->|Per-chat SQLite| History[(Chat history)]
-    Pi <-->|AI binding| AI[Workers AI]
-    Pi <-->|HTTPS| External[Pi providers]
-    Pi <-->|HTTPS| Custom[Approved custom endpoints]
+    Local <--> Files[(Local workspace)]
 ```
 
 ### Project Structure
