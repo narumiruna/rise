@@ -154,6 +154,55 @@ test("one registration persists a private origin-bound credential across connect
   ])
 })
 
+test("failed WebSocket upgrades report status or network code without secrets", {
+  timeout: 5000,
+}, async (t) => {
+  const warnings = []
+  t.mock.method(console, "warn", (line) => warnings.push(line))
+  const server = createServer((req, res) => {
+    res.writeHead(401, { "X-Private": req.headers.authorization })
+    res.end("private body")
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => server.close())
+  const config = settings({ RISE_URL: `http://127.0.0.1:${server.address().port}` })
+  assert.equal(await session(config, "private-credential"), false)
+  await new Promise((resolve) => server.close(resolve))
+  assert.equal(await session(config, "private-credential"), false)
+  assert.deepEqual(warnings, [
+    "Worker disconnected (WebSocket upgrade): HTTP 401",
+    "Worker disconnected (WebSocket upgrade): ECONNREFUSED",
+  ])
+})
+
+test("the connection log distinguishes rejected hello from timeouts and omits remote text", async (t) => {
+  const warnings = []
+  t.mock.method(console, "warn", (line) => warnings.push(line))
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] })
+  const socket = { readyState: WebSocket.OPEN, close() {}, send() {} }
+  t.mock.method(globalThis, "WebSocket", function MockWebSocket() {
+    return socket
+  })
+  const rejected = session(defaults, "private-credential")
+  socket.onopen()
+  socket.onclose({ code: 1008, reason: "private-credential" })
+  assert.equal(await rejected, false)
+  const timeout = session(defaults, "private-credential")
+  t.mock.timers.tick(10000)
+  assert.equal(await timeout, false)
+  const active = session(defaults, "private-credential")
+  socket.onopen()
+  socket.onmessage({ data: '{"type":"ready"}' })
+  t.mock.timers.tick(40000)
+  assert.equal(await active, true)
+  assert.deepEqual(warnings, [
+    "Worker disconnected (waiting for ready): WebSocket close 1008",
+    "Worker disconnected (WebSocket upgrade): handshake timeout",
+    "Worker disconnected (active session): heartbeat timeout",
+  ])
+})
+
 test("a session enforces leases, deadlines, capacity and cancellation", {
   timeout: 3000,
 }, async (t) => {
@@ -179,7 +228,7 @@ test("a session enforces leases, deadlines, capacity and cancellation", {
     "persistent",
     root,
   )
-  t.after(() => socket.onclose())
+  t.after(() => socket.onclose({ code: 1000 }))
   socket.onopen()
   const receive = (message) => socket.onmessage({ data: JSON.stringify(message) })
   receive({ type: "ready" })
@@ -204,7 +253,7 @@ test("a session enforces leases, deadlines, capacity and cancellation", {
     ok: true,
     output: "hello",
   })
-  socket.onclose()
+  socket.onclose({ code: 1000 })
   await running
   assert.deepEqual(messages[0], {
     type: "hello",

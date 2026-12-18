@@ -167,6 +167,17 @@ The file tools use paths relative to `/workspace` and accept UTF-8 text up to 64
 
 The bridge keeps `.rise-credential` outside the virtual filesystem. Durable Object files in `.rise-computers/` survive restarts, chat resets and permission changes. Use disposable data and monitor disk space. If a credential is lost or compromised, select **Delete worker** in **Worker Pools**, stop the old worker and register a new one in a new directory or Compose project. Revoking the worker disconnects it but does not erase local data.
 
+#### Connection troubleshooting
+
+For Docker, run `docker compose logs --tail 20 worker`. For local Node.js, check the bridge output. If you only see `Worker disconnected; retrying`, update the bridge or replace `compose.yaml` with the latest version and run `docker compose up -d --build` in the same project. Keep the `state` volume.
+
+- **WebSocket upgrade, HTTP 401:** Check that the registered worker still exists in **Worker Pools** and that your proxy forwards the Authorization header. The bridge reuses its saved credential before checking `registration-token`. Replacing the token alone does not change the worker identity.
+- **WebSocket upgrade, network error or timeout:** Check DNS, TLS and outbound access to `RISE_URL` from the worker. A proxy must allow WebSocket upgrades on `/api/worker/connect`.
+- **Waiting for ready, close 1008:** Check that the Rise deployment supports the tools in `worker.env`.
+- **Close 4001 or 4003:** Another connection replaced this worker (4001), or an administrator revoked it (4003). Run only one bridge per credential.
+
+Share only status and error codes when troubleshooting. Never share the token or `.rise-credential`.
+
 #### Pools and jobs
 
 **Delete a pool:** In **Chat Management**, remove any tool permissions that refer to the pool. In **Worker Pools**, delete its workers, then select **Delete pool** and confirm. Unused registration tokens for that pool stop working, even if you create a pool with the same name.

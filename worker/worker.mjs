@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer"
+import { channel } from "node:diagnostics_channel"
 import { constants } from "node:fs"
 import { lstat, open, opendir, readFile, writeFile } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
@@ -189,6 +190,10 @@ export async function execute(root, allowed, tool, args, signal) {
     : output
 }
 
+// Node's WebSocket error event can hide the HTTP status and network error.
+const headers = channel("undici:request:headers")
+const errors = channel("undici:request:error")
+
 export async function session(config, credential, root = "/workspace") {
   const { origin, name, tools, capacity } = config
   const socket = new WebSocket(`${origin.replace(/^http/, "ws")}/api/worker/connect`, {
@@ -201,29 +206,54 @@ export async function session(config, credential, root = "/workspace") {
   function send(message) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
   }
-  const handshake = setTimeout(closed.resolve, 10000)
+  let phase = "WebSocket upgrade"
+  let failure
+  function observe({ request, response, error }) {
+    if (
+      request.origin !== origin ||
+      request.path !== "/api/worker/connect" ||
+      request.upgrade !== "websocket"
+    )
+      return
+    // Never log headers, response bodies, server-supplied reasons or raw errors.
+    if (response && response.statusCode !== 101) failure = `HTTP ${response.statusCode}`
+    if (error && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)) failure = error.code
+  }
+  headers.subscribe(observe)
+  errors.subscribe(observe)
+  function stopObserving() {
+    headers.unsubscribe(observe)
+    errors.unsubscribe(observe)
+  }
+  const handshake = setTimeout(() => closed.resolve("handshake timeout"), 10000)
   const heartbeat = setInterval(() => {
-    if (Date.now() - lastPong >= 40000) closed.resolve()
+    if (Date.now() - lastPong >= 40000) closed.resolve("heartbeat timeout")
     else send({ type: "ping" })
   }, 20000)
-  socket.onopen = () => send({ type: "hello", name, tools, capacity, perChat: config.perChat })
-  socket.onerror = socket.onclose = () => closed.resolve()
+  socket.onopen = () => {
+    stopObserving()
+    phase = "waiting for ready"
+    send({ type: "hello", name, tools, capacity, perChat: config.perChat })
+  }
+  socket.onerror = () => closed.resolve(failure ?? "WebSocket error")
+  socket.onclose = (event) => closed.resolve(`WebSocket close ${event.code}`)
   socket.onmessage = ({ data }) => {
-    if (typeof data !== "string" || data.length > 500000) return closed.resolve()
+    if (typeof data !== "string" || data.length > 500000) return closed.resolve("invalid frame")
     let message
     try {
       message = JSON.parse(data)
     } catch {
-      return closed.resolve()
+      return closed.resolve("invalid JSON")
     }
     if (message?.type === "ready" && !ready) {
       clearTimeout(handshake)
       ready = true
+      phase = "active session"
       lastPong = Date.now()
       console.log("Worker connected")
       return
     }
-    if (!ready) return closed.resolve()
+    if (!ready) return closed.resolve("expected ready")
     if (message?.type === "pong") {
       lastPong = Date.now()
       return
@@ -264,7 +294,9 @@ export async function session(config, credential, root = "/workspace") {
       .finally(() => jobs.delete(id))
     jobs.set(id, { lease, controller, task })
   }
-  await closed.promise
+  const reason = await closed.promise
+  stopObserving()
+  console.warn(`Worker disconnected (${phase}): ${reason}`)
   clearTimeout(handshake)
   clearInterval(heartbeat)
   socket.onmessage = null
@@ -278,7 +310,7 @@ export async function connect(config, credential) {
   let backoff = 1000
   while (true) {
     if (await session(config, credential)) backoff = 1000
-    console.log("Worker disconnected; retrying")
+    console.log(`Retrying in ${backoff / 1000}s`)
     await delay(backoff)
     backoff = Math.min(backoff * 2, 30000)
   }
