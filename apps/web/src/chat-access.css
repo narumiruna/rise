@@ -1,8 +1,25 @@
-.chat-access label {
+.chat-tools form {
+  margin-block: 1rem;
+}
+.chat-tools label {
+  display: block;
+  margin-block-end: 0.375rem;
+  font-weight: 500;
+}
+.chat-tools select {
+  flex: 1;
+  min-inline-size: 0;
+  padding-inline: 0.625rem;
+  border: 1px solid var(--gray-10);
+  background: white;
+  color: var(--ink);
+  font: inherit;
+}
+.chat-access .settings-section__body label {
   flex: 1 1 16rem;
   margin: 0;
 }
-.chat-access form {
+.chat-access .settings-section__body form {
   padding-block-end: 1rem;
   margin-block-end: 1rem;
   border-block-end: 1px solid var(--surface-line);
@@ -68,7 +85,7 @@
   inline-size: 30%;
 }
 .chat-access thead th:last-child {
-  inline-size: 32%;
+  inline-size: 43%;
 }
 .chat-access tbody :is(th, td) {
   border-block-start: 1px solid var(--surface-line);

@@ -16,6 +16,7 @@ flowchart TB
 
     subgraph DOs[Durable Objects]
         Access["ChatAccess (shared)"]
+        Broker["ToolBroker (shared)"]
         subgraph Session["ChatSession (per chat)"]
             direction LR
             Handler[Message handler] -->|Run on alarm| Pi[Pi Durable]
@@ -31,6 +32,10 @@ flowchart TB
     Session <-->|AI binding| AI[Workers AI]
     Session <-->|HTTPS| External[Pi providers]
     Session <-->|HTTPS| Custom[Approved custom endpoints]
+    Access <-->|Pool management and permission checks| Broker
+    Session <-->|File tool calls and results| Broker
+    Local[Self-hosted worker] <-->|Outbound WebSocket| Broker
+    Local <--> Files[(Local workspace)]
 ```
 
 ### Project Structure
@@ -39,7 +44,8 @@ Run npm commands at the repository root.
 
 - [Telegram bot and Worker](apps/bot/src)
 - [Admin page](apps/web/src)
-- [Shared API types](packages/contracts/src)
+- [Shared API contracts](packages/contracts/src)
+- [Self-hosted worker and Compose generator](worker)
 
 ## Quick Start
 
@@ -105,6 +111,79 @@ New installations and upgrades start with `ADMIN_TOKEN` enabled. Use a stable HT
 
 You cannot remove the last passkey while token access is off. Verify with a passkey to turn it back on. This also restores Bearer access with the current token. If the token may be compromised, [rotate it](#admin-access-recovery) instead.
 
+### Self-hosted file tools
+
+Both **Local Node.js** and **Docker Compose** run [Cloudflare Computer](https://github.com/cloudflare/computer) in a local `workerd` process. Each chat has a separate virtual `/workspace` backed by a SQLite Durable Object. Neither option mounts a host workspace. The Node.js bridge connects to Rise over HTTPS and an outbound WebSocket. No inbound port or Docker socket is needed. Chat and Cloudflare inference do not require a worker.
+
+1. On your deployed HTTPS site, open **Worker Pools**. Select **Add worker** to create `default` on first use, or **Create pool** and add a worker there. **Use one worker per pool** for consistent storage. Any available worker can receive a call, and Rise does not synchronize files across workers.
+2. Choose how to run workerd. Create a new private directory outside the repository for each registration. Download the files listed below for your option, or select **Copy** and save each file with its original name.
+3. Check that `RISE_URL` in `worker.env` is the HTTPS origin of your Rise site. Keep `registration-token` private. It works once for this pool and expires after 15 minutes. Never use `ADMIN_TOKEN` on a worker.
+
+#### Local Node.js
+
+On macOS or Linux, save `worker.env` and `registration-token` in your private directory, for example `$HOME/rise-computer`. With Node.js 26 or later, run these commands at the Rise repository root and leave the bridge running:
+
+```sh
+npm ci
+npm run worker:computer -- "$HOME/rise-computer"
+```
+
+Restart the bridge after editing `worker.env`. The original command with a URL before the directory still works. If `worker.env` exists, its URL must match the command URL. Keep your existing directory and credential. Nodes with the original shared storage layout queue jobs across all chats to avoid concurrent access to the same SQLite database.
+
+#### Docker Compose
+
+Save `compose.yaml`, `worker.env` and `registration-token` in the same private directory. Use a unique Compose project name for each worker. With Docker Compose 2.17 or later and BuildKit, run:
+
+```sh
+docker compose up -d
+docker compose logs --tail 20 worker
+```
+
+The first start builds the image from the embedded Dockerfile and downloads dependencies from npm. No checkout or local Node.js installation is needed. The container runs as UID 1000 and must be able to read the two read-only files, `worker.env` and `registration-token`. Keep both in place. After editing `worker.env`, run `docker compose up -d --force-recreate`.
+
+The named `state` volume holds the credential and chat workspaces. Recreating the container preserves them. **Do not run `docker compose down -v` unless you intend to erase this data.**
+
+**Upgrading from the host-directory worker:** Keep the same Compose project and `state` volume. Replace `compose.yaml` and update `worker.env` to use only the tools listed below. Remove any separate `grep` grant. Run `docker compose up -d --build`. Rise does not mount, import or delete the old `./workspace` directory.
+
+#### Tools and storage
+
+Both options use the same defaults in `worker.env`:
+
+```dotenv
+RISE_URL=https://rise.example.com
+RISE_NAME=workerd
+RISE_TOOLS=bash,read,write,edit
+RISE_CAPACITY=1
+```
+
+`RISE_CAPACITY` accepts 1–8 concurrent jobs. Jobs for the same chat run one at a time. Remove tools from `RISE_TOOLS` to restrict the worker. For example, `RISE_TOOLS=read` makes it read-only. The virtual shell can run `grep`, but workerd does not provide a separate `grep` tool.
+
+1. Check for **Online** in **Worker Pools**. In **Chat Management → Tools**, grant a trusted private chat only the tools it needs for this pool. No chat gains access automatically. Each permission change starts a new conversation. Revoking a chat removes its grants.
+2. To test all four tools, ask the bot to create `note.txt` with `write`, replace a unique string with `edit`, then run `cat note.txt` with `bash`. Restart the worker and ask it to use `read` to verify the contents. Check **Recent jobs** for each outcome.
+
+**A bash grant alone allows reading, changing and deleting files** in that chat's virtual workspace. The experimental shell uses `just-bash` in a Dynamic Worker with outbound network access disabled. It cannot run host programs or native binaries. This is not an OS sandbox for untrusted tenants. In a group, all participants who can address the bot can use the granted tools.
+
+The file tools use paths relative to `/workspace` and accept UTF-8 text up to 64 KiB. `write` only creates files. `edit` requires exactly one match and can disclose file contents. Tool output is limited to 16,000 UTF-16 code units.
+
+The bridge keeps `.rise-credential` outside the virtual filesystem. Durable Object files in `.rise-computers/` survive restarts, chat resets and permission changes. Use disposable data and monitor disk space. If a credential is lost or compromised, select **Delete worker** in **Worker Pools**, stop the old worker and register a new one in a new directory or Compose project. Revoking the worker disconnects it but does not erase local data.
+
+#### Connection troubleshooting
+
+For Docker, run `docker compose logs --tail 20 worker`. For local Node.js, check the bridge output. If you only see `Worker disconnected; retrying`, update the bridge or replace `compose.yaml` with the latest version and run `docker compose up -d --build` in the same project. Keep the `state` volume.
+
+- **WebSocket upgrade, HTTP 401:** Check that the registered worker still exists in **Worker Pools** and that your proxy forwards the Authorization header. The bridge reuses its saved credential before checking `registration-token`. Replacing the token alone does not change the worker identity.
+- **WebSocket upgrade, network error or timeout:** Check DNS, TLS and outbound access to `RISE_URL` from the worker. A proxy must allow WebSocket upgrades on `/api/worker/connect`.
+- **Waiting for ready, close 1008:** Check that the Rise deployment supports the tools in `worker.env`.
+- **Close 4001 or 4003:** Another connection replaced this worker (4001), or an administrator revoked it (4003). Run only one bridge per credential.
+
+Share only status and error codes when troubleshooting. Never share the token or `.rise-credential`.
+
+#### Pools and jobs
+
+**Delete a pool:** In **Chat Management**, remove any tool permissions that refer to the pool. In **Worker Pools**, delete its workers, then select **Delete pool** and confirm. Unused registration tokens for that pool stop working, even if you create a pool with the same name.
+
+The broker returns unavailable if no matching worker has a free slot. Each assignment expires after 15 seconds. `/reset` cancels pending calls and discards late replies. Cancellation cannot undo a write. If the outcome is unknown, check the file before requesting another write. Before rolling back, disable grants, delete workers, stop the workers and preserve the Durable Object storage.
+
 ### Credentials and Device Login
 
 To save API keys or OAuth grants, set `ENCRYPTION_KEY` in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
@@ -121,7 +200,7 @@ test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.p
 
 Rise stores passkey public keys, names and verification metadata in the shared admin Durable Object. It stores session ID digests, not the session cookies. Your authenticator handles the private key and device unlock. Rise does not receive your fingerprint, face data or PIN.
 
-Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation.
+Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation, including tool results. File contents can appear in the stored Pi transcript and Telegram replies. The worker receives the tool arguments, not the whole chat. The broker stores token and credential digests and job metadata, not file contents. Admins see the latest 30 job outcomes. New jobs prune metadata older than a day.
 
 `/reset` does not erase stored history. Neither does pausing or revoking access.
 

@@ -4,11 +4,15 @@ import { telegram, type Update } from "./telegram/bot"
 
 export { ChatAccess } from "./admin/access"
 export { ChatSession } from "./agent/session"
+export { ToolBroker } from "./tools/broker"
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname
+    if (path === "/api/worker/register" || path === "/api/worker/connect")
+      return env.BROKER.getByName("tools").fetch(request)
     if (
+      path === "/api/workers" ||
       /^\/api\/auth\/(?:status|token|logout|prompt|remove|options|verify)$/.test(path) ||
       path === "/api/chats" ||
       /^\/api\/agent(?:\/(?:codex|login|providers(?:\/(?:check|discover))?))?$/.test(path)

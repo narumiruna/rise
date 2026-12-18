@@ -69,7 +69,7 @@ body {
 .admin-notice [role="alert"]:not(:empty) {
   background: var(--red-3);
 }
-.admin-shell .chat-access {
+.admin-shell :is(.chat-access, .worker-pools > section) {
   padding: 1rem;
   border: 1px solid var(--surface-line);
   border-radius: 0.75rem;

@@ -69,6 +69,10 @@ web_modules/
 .env
 .env.*
 !.env.example
+worker.env
+registration-token
+.rise-credential
+.rise-computers/
 
 # Cloudflare Workers
 .dev.vars*
