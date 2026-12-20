@@ -12,6 +12,7 @@ import { registerAdminTests } from "./admin.mjs"
 import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
 import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
 import { providerOutbound, registerProviderTests } from "./providers.mjs"
+import { registerWorkerTests, toolCompletion } from "./tools.mjs"
 
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const directory = await mkdtemp(join(tmpdir(), "rise-test-"))
@@ -49,7 +50,11 @@ let slowRequest
 
 function manifest(contents, fixture) {
   const modules = { "index.js": { type: "esm", contents } }
-  if (fixture) modules["legacy.js"] = { type: "esm", contents: fixture }
+  if (fixture)
+    modules["legacy.js"] = {
+      type: "esm",
+      contents: `${fixture}\nexport { ToolBroker } from "./index.js"`,
+    }
   return { mainModule: fixture ? "legacy.js" : "index.js", modules }
 }
 
@@ -101,6 +106,8 @@ async function outbound(request) {
   }
   assert.equal(request.url, "https://inference.test/")
   requests.push(body)
+  const call = toolCompletion(body.messages.at(-1))
+  if (call) return call
   const last = body.messages.at(-1).content
   if (last === "slow") {
     slowRequest.started.resolve()
@@ -210,6 +217,7 @@ async function start(
   }
   worker = new Miniflare({
     cf: false,
+    unsafeInspectDurableObjects: state.startsWith("worker-"),
     resourcePersistencePath: join(directory, state),
     handleStructuredLogs({ message, level }) {
       if (sensitive(message) || /ABCD-1234|KIMI-1234|XAI-1234/.test(message)) leakedLog = true
@@ -1011,6 +1019,17 @@ test("disconnect before reading a legacy grant is durable; a stale model is not 
   assert.equal(repaired.status, 200)
   assert.deepEqual((await repaired.json()).current, gemma)
   await restart("state")
+})
+
+registerWorkerTests({
+  restart,
+  runtime: () => worker,
+  admin,
+  send,
+  delivered,
+  requests,
+  deliveries,
+  privateMarkers,
 })
 
 registerProviderTests({

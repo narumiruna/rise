@@ -53,5 +53,43 @@ export type ProviderAction =
   | { action: "cancel"; id: string; operationId: string }
   | { action: "setKey"; id: string; key: string; endpoint?: string }
 
+export const fileTools = ["read", "grep", "write", "edit", "bash"] as const
+export type FileTool = (typeof fileTools)[number]
+export function canModifyFiles(tool: FileTool) {
+  return tool !== "read" && tool !== "grep"
+}
+export type ToolGrant = { chatId: number; tool: FileTool; pool: string }
+export type WorkerAction =
+  | { action: "create"; pool: string; description: string }
+  | { action: "deletePool"; pool: string }
+  | { action: "enroll"; pool: string }
+  | { action: "revoke"; id: string }
+  | { action: "grant"; chatId: number; tool: FileTool; pool: string | null }
+
+export type WorkerSettings = {
+  pools: { name: string; description: string }[]
+  workers: {
+    id: string
+    name: string
+    pool: string
+    online: boolean
+    lastSeen: number | null
+    tools: FileTool[]
+    active: number
+    capacity: number
+  }[]
+  grants: ToolGrant[]
+  jobs: {
+    id: string
+    chatId: number
+    pool: string
+    workerId: string | null
+    tool: FileTool
+    status: "running" | "succeeded" | "failed" | "cancelled" | "unknown" | "timeout" | "unavailable"
+    createdAt: number
+  }[]
+  registration?: { token: string; expiresAt: number }
+}
+
 export type Chat = { id: number; paused: boolean }
 export type Change = { id: number; action: "approve" | "pause" | "resume" | "revoke" }

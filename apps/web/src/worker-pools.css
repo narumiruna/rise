@@ -1,0 +1,107 @@
+.worker-pools {
+  display: grid;
+  gap: 1rem;
+  max-inline-size: 66rem;
+  overflow-wrap: anywhere;
+  color: var(--ink-muted);
+}
+.worker-pools > section,
+.worker-pools form > div,
+.worker-info {
+  min-inline-size: 0;
+}
+.worker-pools form,
+.worker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.worker-pools form {
+  align-items: end;
+  margin-block-start: 1rem;
+}
+.worker-pools form > div,
+.worker-info {
+  flex: 1 1 14rem;
+}
+.worker-pools label {
+  display: block;
+  margin-block-end: 0.375rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+.worker-pools .rt-TextFieldRoot {
+  box-shadow: inset 0 0 0 1px var(--gray-10);
+}
+.worker-pools .rt-TextFieldInput {
+  font-size: 1rem;
+}
+.worker-row {
+  border-block-start: 1px solid var(--surface-line);
+  padding-block-start: 1rem;
+  margin-block-start: 1rem;
+}
+.worker-row strong {
+  color: var(--ink);
+}
+.worker-setup {
+  margin-block-start: 1rem;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: var(--garden-soft);
+  color: var(--ink);
+}
+.worker-setup h3 {
+  scroll-margin-block-start: 5rem;
+}
+.worker-mode {
+  min-inline-size: 0;
+  margin: 1rem 0 0;
+  padding: 0;
+  border: 0;
+}
+.worker-mode legend {
+  padding: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.worker-mode label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2.75rem;
+  margin: 0;
+  cursor: pointer;
+}
+.worker-mode input {
+  margin: 0;
+  accent-color: var(--forest);
+}
+.worker-setup p {
+  margin-block: 1rem 0.5rem;
+}
+.worker-file {
+  min-inline-size: min(100%, 16rem);
+}
+.worker-file > :first-child {
+  flex-grow: 1;
+}
+@media (width <= 24rem) {
+  .worker-file .rt-Button {
+    gap: 0.25rem;
+    padding-inline: 0.375rem;
+  }
+}
+.worker-setup code {
+  display: block;
+  margin-block-end: 1rem;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: white;
+  user-select: all;
+}
+.worker-pools .admin-notice p:not(:empty) {
+  margin-block: 1rem 0;
+}

@@ -1,9 +1,25 @@
-import type { AgentModel, AgentPolicy, Change, ProviderAction } from "@narumitw/rise-contracts"
+import type {
+  AgentModel,
+  AgentPolicy,
+  Change,
+  ProviderAction,
+  WorkerAction,
+} from "@narumitw/rise-contracts"
 import type { ChatAccess } from "./access"
 import { json } from "./json"
 
 export async function admin(request: Request, access: ChatAccess, body: unknown) {
   const path = new URL(request.url).pathname
+  if (path === "/api/workers") {
+    if (!["GET", "POST"].includes(request.method)) return json({ error: "Method not allowed" }, 405)
+    if (request.method === "POST" && !body) return json({ error: "Invalid action" }, 400)
+    const result = await access.workers(
+      request.method === "GET" ? undefined : (body as WorkerAction),
+    )
+    return typeof result === "number"
+      ? json({ error: "Invalid worker settings" }, result)
+      : json(result)
+  }
   if (path !== "/api/chats") {
     const method = request.method
     if (path === "/api/agent/codex" && ["GET", "POST", "DELETE"].includes(method))
@@ -48,5 +64,5 @@ export async function admin(request: Request, access: ChatAccess, body: unknown)
   ) {
     return json({ error: "Invalid chat or action" }, 400)
   }
-  return json(access.change({ id: change.id, action: change.action }))
+  return json(await access.change({ id: change.id, action: change.action }))
 }

@@ -18,11 +18,13 @@
   "durable_objects": {
     "bindings": [
       { "name": "ACCESS", "class_name": "ChatAccess" },
-      { "name": "CHATS", "class_name": "ChatSession" }
+      { "name": "CHATS", "class_name": "ChatSession" },
+      { "name": "BROKER", "class_name": "ToolBroker" }
     ]
   },
   "exports": {
     "ChatAccess": { "type": "durable-object", "storage": "sqlite" },
-    "ChatSession": { "type": "durable-object", "storage": "sqlite" }
+    "ChatSession": { "type": "durable-object", "storage": "sqlite" },
+    "ToolBroker": { "type": "durable-object", "storage": "sqlite" }
   }
 }

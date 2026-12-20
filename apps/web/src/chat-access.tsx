@@ -1,14 +1,19 @@
 import type { Change, Chat } from "@narumitw/rise-contracts"
 import { Badge, Button, Code, Flex, Heading, Text, TextField } from "@radix-ui/themes"
 import { useRef, useState } from "react"
+import { ChatTools } from "./chat-tools"
 import { type MessageId, useMessage } from "./i18n"
 import "./chat-access.css"
 
 export function ChatAccess({
+  active,
+  onExpired,
   chats,
   busy,
   onChange,
 }: {
+  active: boolean
+  onExpired(): void
   chats: Chat[]
   busy: boolean
   onChange(change: Change): Promise<boolean>
@@ -16,6 +21,7 @@ export function ChatAccess({
   const t = useMessage()
   const input = useRef<HTMLInputElement>(null)
   const [error, setError] = useState<MessageId>()
+  const [toolsChat, setToolsChat] = useState<number>()
   return (
     <section className="chat-access">
       <Heading as="h2" size="4" mb="2">
@@ -113,6 +119,16 @@ export function ChatAccess({
                           <Button
                             type="button"
                             variant="soft"
+                            disabled={busy || paused}
+                            aria-haspopup="dialog"
+                            aria-label={t("tools.title", { id: String(id) })}
+                            onClick={() => setToolsChat(id)}
+                          >
+                            {t("tools.label")}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="soft"
                             disabled={busy}
                             aria-label={t(paused ? "chats.resumeLabel" : "chats.pauseLabel", {
                               id: String(id),
@@ -143,6 +159,14 @@ export function ChatAccess({
           </>
         )}
       </div>
+      {toolsChat !== undefined && (
+        <ChatTools
+          active={active}
+          chatId={toolsChat}
+          onExpired={onExpired}
+          onClose={() => setToolsChat(undefined)}
+        />
+      )}
     </section>
   )
 }
