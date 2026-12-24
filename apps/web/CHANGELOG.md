@@ -1,5 +1,11 @@
 # @narumitw/rise-web
 
+## 0.1.1
+
+### Patch Changes
+
+- [#24](https://github.com/narumiruna/rise/pull/24) [`6dbe366`](https://github.com/narumiruna/rise/commit/6dbe366c60379b9120382653191aa1b425539ae0) Thanks [@narumiruna](https://github.com/narumiruna)! - Update the bot’s Pi runtime to 1.11.0 and the admin interface to Base UI 1.10.0 and React Intl 13.
+
 ## 0.1.0
 
 ### Minor Changes
