@@ -26,10 +26,10 @@
     "release": "npm run build && changeset publish"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
+    "@biomejs/biome": "2.6.12",
     "@changesets/changelog-github": "2.0.1",
     "@changesets/cli": "3.2.0",
-    "typescript": "7.0.2",
-    "wrangler": "4.173.1"
+    "typescript": "7.1.2",
+    "wrangler": "4.177.0"
   }
 }
