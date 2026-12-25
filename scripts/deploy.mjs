@@ -11,13 +11,13 @@ const { values } = parseArgs({
 const withWebhook = values.webhook && !values["dry-run"]
 const { CLOUDFLARE_API_TOKEN } = parseEnv(readFileSync(".env", "utf8"))
 const { ADMIN_TOKEN, WEBHOOK_SECRET, BOT_TOKEN, ENCRYPTION_KEY } = parseEnv(
-  readFileSync(".secrets.production", "utf8"),
+  readFileSync(".env.production", "utf8"),
 )
 if (ENCRYPTION_KEY !== undefined && !/^[a-f0-9]{64}$/i.test(ENCRYPTION_KEY)) {
   throw new Error("ENCRYPTION_KEY must be a 32-byte hex key.")
 }
 if (!BOT_TOKEN || !ADMIN_TOKEN || !WEBHOOK_SECRET) {
-  throw new Error("Set BOT_TOKEN, ADMIN_TOKEN and WEBHOOK_SECRET in .secrets.production.")
+  throw new Error("Set BOT_TOKEN, ADMIN_TOKEN and WEBHOOK_SECRET in .env.production.")
 }
 
 // Allowlist Worker secrets. Keep them out of the command line.
