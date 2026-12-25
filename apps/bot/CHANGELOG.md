@@ -1,5 +1,11 @@
 # @narumitw/rise
 
+## 0.1.2
+
+### Patch Changes
+
+- [#26](https://github.com/narumiruna/rise/pull/26) [`ca98f46`](https://github.com/narumiruna/rise/commit/ca98f46ee0fcbe4b0fe5a179ed5b3e23e1d8b81b) Thanks [@narumiruna](https://github.com/narumiruna)! - Read Worker secrets from `.env.production` for deployment and webhook registration. Rename `.secrets.production` to `.env.production` before running either command. Deployments now use Wrangler authentication directly and no longer require a separate `.env` file.
+
 ## 0.1.1
 
 ### Patch Changes
