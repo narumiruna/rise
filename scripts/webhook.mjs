@@ -58,6 +58,6 @@ export async function registerWebhook(origin, { BOT_TOKEN, WEBHOOK_SECRET }) {
 
 if (import.meta.main) {
   // Do not pick up a BOT_TOKEN exported for an existing polling bot.
-  const secrets = parseEnv(await readFile(".secrets.production", "utf8"))
+  const secrets = parseEnv(await readFile(".env.production", "utf8"))
   await registerWebhook(process.argv[2], secrets)
 }

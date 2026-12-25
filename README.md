@@ -53,16 +53,12 @@ No tunnel is needed for the `workers.dev` URL.
 
 If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
 
-1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.secrets.production`. Never upload `.env` as a secrets file.
-2. Prepare `.secrets.production` at the repository root. If upgrading from `.dev.vars.production`, rename that file and move only `BOT_TOKEN` from `.env` into it. Preserve the existing secret values.
+1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. For local deployments, sign in with `npx wrangler login`. No `.env` file is required. If you switch from an API token to browser login, remove the token from `.env` and the shell first. For automated deployments, supply Wrangler credentials through your CI secret store.
+2. Prepare `.env.production` at the repository root. Keep only Worker secrets in this file. Never commit it.
+   - **New deployment:** Copy [`.env.production.example`](.env.production.example) to `.env.production`. Set `BOT_TOKEN` to the dedicated bot's token. Do not reuse a polling bot's token. Run `openssl rand -hex 32` twice. Use the first value for `ADMIN_TOKEN` and the second for `WEBHOOK_SECRET`.
+   - **Upgrade:** Rename `.secrets.production` to `.env.production` without changing any values. If upgrading from `.dev.vars.production`, rename it to `.env.production` and move only `BOT_TOKEN` from `.env` into it.
 
-   Do not reuse a polling bot's token. For a new deployment only, generate independent admin and webhook secrets:
-
-   ```sh
-   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .secrets.production)
-   ```
-
-   Add `BOT_TOKEN` to `.secrets.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .secrets.production` for both new and existing deployments.
+   Run `chmod 600 .env.production` for both new and existing deployments.
 
 3. Check the deployment, then deploy the Worker and register the Telegram webhook:
 
@@ -107,11 +103,11 @@ You cannot remove the last passkey while token access is off. Verify with a pass
 
 ### Credentials and Device Login
 
-To save API keys or OAuth grants, set `ENCRYPTION_KEY` in `.secrets.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
+To save API keys or OAuth grants, set `ENCRYPTION_KEY` in `.env.production` before deploying. Use the **same value** across deployments. If upgrading from `CODEX_ENCRYPTION_KEY`, rename it without changing the value. For a **new setup only**, generate a separate 32-byte random key:
 
 ```sh
-test -f .secrets.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .secrets.production &&
-  openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .secrets.production
+test -f .env.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .env.production &&
+  openssl rand -hex 32 | awk '{print "\nENCRYPTION_KEY=" $0}' >> .env.production
 ```
 
 - **Device login:** Never share the device code or send it to Telegram. If a Worker restart interrupts polling, start the login again.
@@ -140,7 +136,7 @@ Send `/id` in a private chat with the bot to check that it replies.
 ### Admin Access Recovery
 
 - **Lost device or unsupported browser:** Try another passkey or choose **Use admin token** if enabled. Remove lost or unrecognized passkeys in **Security Settings**. Register and test a replacement.
-- **No usable passkey and token access is off:** An authorized Cloudflare deployment operator must generate a fresh, never-used `ADMIN_TOKEN` (for example, with `openssl rand -hex 32`). Replace only that value in `.secrets.production`, verify the target account and run `npm run deploy`. If you change the Worker secret through Cloudflare, also update your deployment source. Never commit the secret.
+- **No usable passkey and token access is off:** An authorized Cloudflare deployment operator must generate a fresh, never-used `ADMIN_TOKEN` (for example, with `openssl rand -hex 32`). Replace only that value in `.env.production`, verify the target account and run `npm run deploy`. If you change the Worker secret through Cloudflare, also update your deployment source. Never commit the secret.
 - **After rotation:** A new token re-enables token and Bearer access, invalidates all sessions and pending challenges, and preserves registered passkeys. Verify the new token and review the passkeys. Update authorized API clients, or switch token access off again. Redeploying the same value does not change the setting. Do not restore an old token.
 - **Changing the admin URL:** Sessions and passkeys are scoped to the exact origin. Before changing it, enable and test token access at the old URL. Sign in with the token and register a new passkey at the new URL before disabling token access again. Disable old routes you no longer need.
 
