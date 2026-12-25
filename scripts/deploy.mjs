@@ -9,7 +9,6 @@ const { values } = parseArgs({
   options: { "dry-run": { type: "boolean" }, webhook: { type: "boolean" } },
 })
 const withWebhook = values.webhook && !values["dry-run"]
-const { CLOUDFLARE_API_TOKEN } = parseEnv(readFileSync(".env", "utf8"))
 const { ADMIN_TOKEN, WEBHOOK_SECRET, BOT_TOKEN, ENCRYPTION_KEY } = parseEnv(
   readFileSync(".env.production", "utf8"),
 )
@@ -35,7 +34,6 @@ execFileSync("wrangler", args, {
     ...process.env,
     ...(withWebhook && { WRANGLER_OUTPUT_FILE_PATH: output }),
     CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
-    CLOUDFLARE_API_TOKEN: CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN,
   },
 })
 

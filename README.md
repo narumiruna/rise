@@ -53,16 +53,12 @@ No tunnel is needed for the `workers.dev` URL.
 
 If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
 
-1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. If the root `.env` file does not exist, copy [`.env.example`](.env.example) to `.env`. Set `CLOUDFLARE_API_TOKEN` in `.env` for Wrangler. Never commit `.env` or `.env.production`. Never upload `.env` as a secrets file.
-2. Prepare `.env.production` at the repository root. If you already have `.secrets.production`, rename it to `.env.production` without changing any values. If upgrading from `.dev.vars.production`, rename it to `.env.production` and move only `BOT_TOKEN` from `.env` into it.
+1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. For local deployments, sign in with `npx wrangler login`. No `.env` file is required. If you switch from an API token to browser login, remove the token from `.env` and the shell first. For automated deployments, supply Wrangler credentials through your CI secret store.
+2. Prepare `.env.production` at the repository root. Keep only Worker secrets in this file. Never commit it.
+   - **New deployment:** Copy [`.env.production.example`](.env.production.example) to `.env.production`. Set `BOT_TOKEN` to the dedicated bot's token. Do not reuse a polling bot's token. Run `openssl rand -hex 32` twice. Use the first value for `ADMIN_TOKEN` and the second for `WEBHOOK_SECRET`.
+   - **Upgrade:** Rename `.secrets.production` to `.env.production` without changing any values. If upgrading from `.dev.vars.production`, rename it to `.env.production` and move only `BOT_TOKEN` from `.env` into it.
 
-   Do not reuse a polling bot's token. For a new deployment only, generate independent admin and webhook secrets:
-
-   ```sh
-   (umask 077; set -C; printf 'ADMIN_TOKEN=%s\nWEBHOOK_SECRET=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env.production)
-   ```
-
-   Add `BOT_TOKEN` to `.env.production` as `BOT_TOKEN=value`. Run `chmod 600 .env .env.production` for both new and existing deployments.
+   Run `chmod 600 .env.production` for both new and existing deployments.
 
 3. Check the deployment, then deploy the Worker and register the Telegram webhook:
 
