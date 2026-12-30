@@ -1,8 +1,15 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { join, sep } from "node:path"
 import { parseArgs, parseEnv } from "node:util"
+import { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deployedWorkerUrl, lastDeployment, registerWebhook } from "./webhook.mjs"
 
 export async function deploy({ args, settings, env, run }) {
@@ -31,7 +38,16 @@ export async function deploy({ args, settings, env, run }) {
   const deployEnv = { ...env, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false" }
   for (const name of Object.keys(secrets)) delete deployEnv[name]
 
-  using directory = mkdtempDisposableSync(resolve(tmpdir(), "rise-deploy-"))
+  // cf copies the built assets after we write the secrets file.
+  const temp = realpathSync.native(tmpdir())
+  const assets = values.cf && readWorker("rise").assets?.directory
+  if (assets && existsSync(assets)) {
+    const root = realpathSync.native(assets)
+    if (temp === root || temp.startsWith(root + sep)) {
+      throw new Error("Set TMPDIR outside the public assets directory before deploying.")
+    }
+  }
+  using directory = mkdtempDisposableSync(join(temp, "rise-deploy-"))
   // cf selects a Worker by mode in the app, not by --config at the monorepo root.
   function deployWorker(name, config, file) {
     const confirmVersion = values.cf && !values["dry-run"]

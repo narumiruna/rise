@@ -1,7 +1,15 @@
 import assert from "node:assert/strict"
-import { mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  rmdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { isAbsolute, join, resolve } from "node:path"
 import { test } from "node:test"
 import cfConfig, { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
@@ -161,16 +169,39 @@ test("deploys the sandbox first and sends secrets only to Rise", async (t) => {
   assert.deepEqual(calls, [sandbox, rise])
 })
 
-test("cf can use reports and secrets from a relative TMPDIR", async (t) => {
-  const previous = process.env.TMPDIR
+function useTempDir(t, path) {
+  const key = process.platform === "win32" ? "TEMP" : "TMPDIR"
+  const previous = process.env[key]
   t.after(() => {
-    if (previous === undefined) delete process.env.TMPDIR
-    else process.env.TMPDIR = previous
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
   })
-  process.env.TMPDIR = "."
+  process.env[key] = path
+}
+
+test("cf can use reports and secrets from a relative TMPDIR", async (t) => {
+  useTempDir(t, ".")
   const { calls, result } = deployment(t, ["--cf", "--webhook"])
   await result
   assert.deepEqual(calls, ["build:web", sandbox, rise, ...registration])
+})
+
+test("cf stops before building if TMPDIR points into public assets", async (t) => {
+  const assets = readWorker("rise").assets.directory
+  if (mkdirSync(assets, { recursive: true })) t.after(() => rmdirSync(assets))
+  using nested = mkdtempDisposableSync(join(assets, "test-"))
+  using outside = mkdtempDisposableSync(join(tmpdir(), "rise-link-"))
+  const link = join(outside.path, "alias")
+  symlinkSync(resolve(nested.path), link, "junction")
+
+  for (const path of [assets, link]) {
+    await t.test(path === assets ? "asset root" : "link to a subdirectory", async (t) => {
+      useTempDir(t, path)
+      const run = t.mock.fn()
+      await assert.rejects(deploy({ args: ["--cf"], env: {}, settings, run }), /TMPDIR/)
+      assert.equal(run.mock.callCount(), 0)
+    })
+  }
 })
 
 test("cf accepts comments and trailing commas, but rejects malformed JSONC", () => {

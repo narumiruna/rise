@@ -72,7 +72,7 @@ If your existing Worker is not named `rise`, follow [Worker Migration](#worker-m
 
 The script validates settings, deploys the private sandbox first, then deploys Rise with the secrets file. Only after both succeed does `--webhook` register the Rise URL. A dry run does not register a webhook. If registration fails, see [Webhook Registration](#webhook-registration).
 
-To deploy with `just` instead, install the Cloudflare CLI with `npm install -g cf`. Follow steps 1 and 2, but use `cf auth login` instead of `npx wrangler login`. Leave `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME` unset so the two Workers keep distinct names. From the repository root, run:
+To deploy with `just` instead, install the Cloudflare CLI with `npm install -g cf`. Follow steps 1 and 2, but use `cf auth login` instead of `npx wrangler login`. Leave `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME` unset so the two Workers keep distinct names. If you set `TMPDIR`, keep it outside the public assets directory (`apps/web/dist` by default). From the repository root, run:
 
 ```sh
 just deploy --dry-run
