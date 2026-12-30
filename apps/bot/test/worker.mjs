@@ -1050,6 +1050,9 @@ test("disconnect before reading a legacy grant is durable; a stale model is not 
   await restart("state")
 })
 
+const session = async (id) =>
+  (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id))
+
 registerWorkspaceTests({
   restart,
   admin,
@@ -1063,12 +1066,13 @@ registerWorkspaceTests({
   rejectDelivery: () => {
     rejectNextDelivery = true
   },
-  session: async (id) => (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id)),
+  session,
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
 })
 
 registerProviderTests({
   start,
+  session,
   stop: () => worker.dispose(),
   admin,
   send,

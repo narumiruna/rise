@@ -28,9 +28,13 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
     await root.configure(agent, context)
   // Don't resume surviving work with a different job's destination or grant.
   // Submitting an input starts Pi's scheduler, including after a restart.
-  const reset = async () => {
+  const abort = async () => {
     models.clearProviders()
-    await root.abort(context)
+    // A delayed summary retries against the current model registry.
+    await root.abort(context, { background: true })
+  }
+  const reset = async () => {
+    await abort()
     await root.reset(undefined, context)
     storage.kv.delete("agent-submission")
   }
@@ -62,7 +66,9 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
         (previous
           ? previous !== destination
           : current?.provider !== provider || Boolean(version || revision))
+      const grant = snapshot.grant ?? 0
       if (changed) await reset()
+      else if ((storage.kv.get<number>("agent-grant") ?? 0) !== grant) await abort()
       await selectStore(root, destination)
       if (!(await permitted())) return
       prepare(chatId, snapshot, isCurrent)
@@ -70,6 +76,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
       }
       storage.kv.put("agent-destination", destination)
+      storage.kv.put("agent-grant", grant)
       storage.kv.put("agent-submission", updateId)
       activate({ destination, permitted })
       const result = await submit(updateId, text).finally(() => activate(undefined))

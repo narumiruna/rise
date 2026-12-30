@@ -33,7 +33,8 @@ export async function providerOutbound(request, completion, responses) {
     return responses(body, model.api === "anthropic-messages")
   }
   if (!hostname.endsWith(".example.com")) return
-  upstream.push({ hostname, pathname })
+  const record = { hostname, pathname }
+  upstream.push(record)
   assert.equal(key, hostname === "one.example.com" ? "private-studio-key" : "private-other-key")
   if (pathname.endsWith("/models")) {
     if (discovery === "redirect")
@@ -46,9 +47,11 @@ export async function providerOutbound(request, completion, responses) {
   }
   assert.equal(pathname, "/v1/chat/completions")
   const body = await request.json()
-  upstream.at(-1).messages = JSON.stringify(body.messages)
+  record.messages = JSON.stringify(body.messages)
   const text = body.messages.at(-1).content
-  if (text === "hold") await pause()
+  if (body.messages[0]?.content?.startsWith("You are a context summarization assistant"))
+    return new Response("Service unavailable", { status: 503 })
+  if (text === "hold" || text === "trigger summary") await pause()
   if (text === "redirect")
     return Response.redirect("https://blocked.example.com/v1/chat/completions", 307)
   return scriptResponse(body, completion) ?? completion("studio reply")
@@ -76,6 +79,7 @@ async function whileHeld(start, change) {
 
 export function registerProviderTests({
   start,
+  session,
   stop,
   send,
   admin,
@@ -350,6 +354,49 @@ export function registerProviderTests({
     assert.doesNotMatch(upstream.at(-1).messages, /workspace 9[0-4]|B3|rise-%5B/)
     await select(gemma)
     assert.match(await round(96, "A3"), /\["A2","A2"\]/)
+  })
+
+  test("Workspace: background summaries cannot retry under a new credential revision", async () => {
+    const id = 442
+    const state = "workspace-summary"
+    await restart(state)
+    await save(custom)
+    await connect("private-studio-key")
+    await policy(selection, [selection])
+    await admin(id, "approve")
+    await send(id, 246, scriptPrompt(246, 'return "first revision"'))
+    assert.match((await delivered(id, 246)).text, /first revision/)
+
+    await stop()
+    await start(env, state, "workspace-seed")
+    await (await session(id)).enableBackgroundSummary()
+    await restart(state)
+    const before = upstream.length
+    await whileHeld(
+      () => send(id, 247, "trigger summary"),
+      async () => {
+        const summary = () =>
+          upstream
+            .slice(before)
+            .find((r) => r.messages?.includes("context summarization assistant"))
+        for (let i = 0; i < 100 && !summary(); i++) await wait(10)
+        assert.match(summary()?.messages ?? "", /first revision/)
+      },
+    )
+    assert.equal((await delivered(id, 247)).text, "studio reply")
+
+    await connect("private-studio-key")
+    const offset = upstream.length
+    await whileHeld(
+      () => send(id, 248, "hold"),
+      async () => {
+        // Keep the next generation active beyond Pi's 500 ms retry backoff.
+        await wait(900)
+        assert.equal(upstream.length, offset + 1)
+        assert.doesNotMatch(upstream.at(-1).messages, /first revision/)
+      },
+    )
+    assert.equal((await delivered(id, 248)).text, "studio reply")
   })
 
   test("Workspace: rotating credentials during a script blocks its next call and stale reply", async () => {

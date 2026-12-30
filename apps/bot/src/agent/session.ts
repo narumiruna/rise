@@ -12,15 +12,32 @@ export class ChatSession extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    ctx.storage.sql.exec(
+    const { sql, kv } = ctx.storage
+    sql.exec(
       "CREATE TABLE IF NOT EXISTS telegram_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT)",
     )
+    sql.exec("CREATE TABLE IF NOT EXISTS telegram_receipts (update_id INTEGER PRIMARY KEY)")
+    // Import the previous Worker's deduplication window on upgrade.
+    const state = kv.get<State>("session")
+    if (state && !sql.exec("SELECT 1 FROM telegram_receipts LIMIT 1").toArray().length)
+      sql.exec(
+        "INSERT OR IGNORE INTO telegram_receipts SELECT value FROM json_each(?)",
+        JSON.stringify(state.recent),
+      )
   }
 
   async accept(input: Input, action: "message" | "stats" | "reset") {
     const { storage } = this.ctx
     const state = storage.kv.get<State>("session") ?? { count: 0, recent: [] }
     if (state.recent.includes(input.updateId)) return null
+    // Pi has no submission record for a queued edit discarded by /reset.
+    if (action !== "stats") {
+      const receipt = storage.sql.exec(
+        "INSERT OR IGNORE INTO telegram_receipts (update_id) VALUES (?)",
+        input.updateId,
+      )
+      if (!receipt.rowsWritten) return null
+    }
 
     // Synchronous writes and the alarm are committed before the webhook is acknowledged.
     if (action === "reset") {

@@ -172,6 +172,55 @@ export function registerWorkspaceTests({
     )
   })
 
+  test("Workspace: delayed redelivery cannot revive an edit discarded by reset", async () => {
+    const id = 440
+    await restart("workspace-gate")
+    await admin(id, "approve")
+    const edit = scriptPrompt(
+      111,
+      'await tools.edit({path:"/workspace/x",edits:[{oldText:"old",newText:"new"}]})',
+    )
+    const hold = scriptPrompt(
+      110,
+      '/* hold */ await tools.write({path:"/workspace/x",content:"old"})',
+    )
+    await duringScript(
+      () => send(id, 110, hold),
+      async () => {
+        await send(id, 111, edit)
+        await send(id, 112, "/reset")
+      },
+    )
+    assert.match(
+      await run(id, 113, 'return await tools.read({path:"/workspace/x"})'),
+      /Output:\s*old$/,
+    )
+    for (let i = 0; i < 129; i++) await send(id, 114 + i, "/stats")
+    await restart("workspace-gate")
+    await send(id, 111, edit)
+    assert.match(
+      await run(id, 243, 'return await tools.read({path:"/workspace/x"})'),
+      /Output:\s*old$/,
+    )
+    assert.equal(deliveries.filter((d) => d.chat_id === id).length, 2)
+  })
+
+  test("Workspace: no image output or related store writes reach the model", async () => {
+    const id = 441
+    await restart("workspace-images")
+    await admin(id, "approve")
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP9sAAAAASUVORK5CYII="
+    const reply = await run(
+      id,
+      244,
+      `store("image",1); for(let i=0;i<256;i++) image("data:image/png;base64,${png}")`,
+    )
+    assert.match(reply, /Script failed.*[Ii]mage/s)
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)), /"image_url"/)
+    assert.match(await run(id, 245, 'return load("image") ?? "no image"'), /no image/)
+  })
+
   test("Workspace: failed scripts keep completed files but discard store writes and enforce limits", async () => {
     const id = 405
     await restart("workspace-limits")

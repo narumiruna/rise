@@ -28,6 +28,16 @@ async function open(storage) {
 }
 
 export class ChatSession extends Session {
+  async enableBackgroundSummary() {
+    const root = await open(this.ctx.storage)
+    await root.configure(
+      {
+        compaction: { reserveTokens: 1024, backgroundTokens: 16384, keepRecentTokens: 1 },
+      },
+      context,
+    )
+  }
+
   queueLegacy(input) {
     this.ctx.storage.sql.exec(
       "INSERT INTO telegram_inbox (payload) VALUES (?)",
