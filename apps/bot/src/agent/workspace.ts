@@ -10,10 +10,8 @@ import {
   type Conversation,
   defineDoc,
   defineDocFamily,
-  hook,
   type JsonObject,
   type ToolRegistration,
-  ToolTask,
 } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 
@@ -140,7 +138,7 @@ async function boundedResult(
   }
 }
 
-export function workspaceExtension(
+export function workspaceTools(
   storage: DurableObjectStorage,
   current: () => WorkspaceJob | undefined,
 ) {
@@ -199,26 +197,5 @@ export function workspaceExtension(
       },
     }),
   )
-  // Pi validates before execute(). Its default error includes the full
-  // arguments, which may be text just read from a file.
-  const validation = hook(ToolTask, {
-    afterTool(call, result) {
-      if (!call.parent || !result.diagnostics?.some((d) => d.code === "invalid_arguments")) return
-      const tool = declarations.find((t) => t.name === call.name)
-      if (!tool) return
-      const missing = tool.parameters.required?.filter((key) => !Object.hasOwn(call.arguments, key))
-      const hint = missing?.length ? `missing ${missing.join(", ")}` : `see api("${tool.name}")`
-      return {
-        isError: true,
-        diagnostics: [
-          {
-            severity: "error",
-            code: "invalid_arguments",
-            message: `Invalid ${tool.name} arguments: ${hint}`,
-          },
-        ],
-      }
-    },
-  })
-  return { name: "workspace", tools, hooks: [validation] }
+  return tools
 }

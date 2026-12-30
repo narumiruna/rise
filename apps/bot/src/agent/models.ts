@@ -16,10 +16,13 @@ export type ModelEnv = Env & {
   OPENAI_API_KEY?: string
   ANTHROPIC_API_KEY?: string
   CUSTOM_PROVIDER_ORIGINS?: string
+  MCP_SERVER_ORIGINS?: string
+  MCP_OAUTH_ORIGINS?: string
 }
 
 export type Snapshot = AgentModel & {
   grant?: number
+  mcp?: { id: string; revision: string }[]
   thinkingLevel?: ModelThinkingLevel
   revision?: number
   source?: AgentProvider["source"]
@@ -148,7 +151,12 @@ function workersAI(ai: Ai) {
 // generation (including an alarm retry), never from the persisted queue.
 export function agentModels(env: ModelEnv) {
   const models = createModels()
-  function prepare(chatId: number, snapshot: Snapshot, isCurrent: () => boolean) {
+  function prepare(
+    chatId: number,
+    snapshot: Snapshot,
+    isCurrent: () => boolean,
+    permitted: () => Promise<boolean>,
+  ) {
     models.clearProviders()
     const { provider: id, modelId, endpoint } = snapshot
     const auth = {
@@ -158,7 +166,8 @@ export function agentModels(env: ModelEnv) {
           // /reset removes the queued job without changing provider access.
           if (!isCurrent()) throw new Error("Chat job cancelled")
           const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
-          if (!auth || !isCurrent()) throw new Error("Provider access unavailable")
+          if (!auth || !isCurrent() || (snapshot.mcp && !(await permitted())))
+            throw new Error("Provider access unavailable")
           return { auth }
         },
       },

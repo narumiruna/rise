@@ -1,4 +1,10 @@
-import { ChatBubbleIcon, CubeIcon, ExitIcon, HamburgerMenuIcon } from "@radix-ui/react-icons"
+import {
+  ChatBubbleIcon,
+  CubeIcon,
+  ExitIcon,
+  HamburgerMenuIcon,
+  Link2Icon,
+} from "@radix-ui/react-icons"
 import { Button, Text } from "@radix-ui/themes"
 import { useEffect, useRef, useState } from "react"
 import { BrandIcon } from "./brand-icon"
@@ -11,6 +17,7 @@ export const securityPage = { id: "Security", titleId: "nav.security", icon: Shi
 const pages = [
   { id: "Chats", titleId: "nav.chats", icon: ChatBubbleIcon },
   { id: "Model Providers", titleId: "nav.models", icon: CubeIcon },
+  { id: "MCP Servers", titleId: "nav.mcp", icon: Link2Icon },
   securityPage,
 ] as const
 

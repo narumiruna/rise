@@ -46,6 +46,8 @@ export class ChatSession extends DurableObject {
     // Synchronous writes and the alarm are committed before the webhook is acknowledged.
     if (action === "reset") {
       state.count = 0
+      const first = this.#first()
+      if (first) storage.kv.delete(`mcp-used:${first.id}`)
       storage.sql.exec("DELETE FROM telegram_inbox")
       storage.sql.exec("INSERT INTO telegram_inbox (payload) VALUES (NULL)")
     } else if (action === "message") {
@@ -79,6 +81,7 @@ export class ChatSession extends DurableObject {
       if (job.payload === null || (info?.retryCount ?? 0) < 2) throw new Error("Chat job failed")
       console.error("Telegram reply failed after retries")
     }
+    this.ctx.storage.kv.delete(`mcp-used:${job.id}`)
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
     // A fast reset can finish in the alarm's own millisecond. Reusing
     // that timestamp can coalesce the next wake with the current one.
@@ -96,13 +99,23 @@ export class ChatSession extends DurableObject {
     if (!token) throw new Error("Missing BOT_TOKEN")
     const access = this.env.ACCESS.getByName("admin")
     const current = () => this.#first()?.id === id
-    const permitted = async () => (await access.permitted(target.chatId, input.model)) && current()
+    // Only servers used by this turn can invalidate its answer. Keep the
+    // dependency across alarm retries and reboots, without storing credentials.
+    const used = new Set(this.ctx.storage.kv.get<string[]>(`mcp-used:${id}`))
+    const permitted = async (server?: string) => {
+      if (!current()) return false
+      if (server && !used.has(server)) {
+        used.add(server)
+        this.ctx.storage.kv.put(`mcp-used:${id}`, [...used])
+      }
+      return (await access.permitted(target.chatId, input.model, [...used])) && current()
+    }
     let answer: string | undefined
     if (await permitted()) {
       const agent = await this.#open()
       let stale = false
-      const guard = async () => {
-        if (!(await permitted())) stale = true
+      const guard = async (server?: string) => {
+        if (!(await permitted(server))) stale = true
         return !stale
       }
       answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)

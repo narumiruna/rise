@@ -17,6 +17,7 @@ import {
 } from "./auth"
 import { ChatAccess } from "./chat-access"
 import { LocaleProvider, type MessageId, type Notice, useMessage } from "./i18n"
+import { McpServers } from "./mcp-servers"
 import { SideNavigation, securityPage, usePage } from "./navigation"
 import { PasskeyPrompt } from "./passkey-prompt"
 import { SecuritySettings } from "./security-settings"
@@ -158,6 +159,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
   }
 
   const active = page.id === "Model Providers"
+  const mcp = page.id === "MCP Servers"
   const statusText = typeof status === "object" ? t(status.id, status.values) : status && t(status)
   const notice = (
     <div className={active ? "agent-notice" : "admin-notice"}>
@@ -179,11 +181,14 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
         busy={busy}
         onSignOut={() => updateAccess(() => auth("logout", {}))}
       />
-      <main aria-busy={busy} className={active ? "settings-page" : undefined}>
-        <Heading as="h1" id="page-heading" tabIndex={-1}>
-          {t(page.titleId)}
-        </Heading>
+      <main aria-busy={busy} className={active || mcp ? "settings-page" : undefined}>
+        {!mcp && (
+          <Heading as="h1" id="page-heading" tabIndex={-1}>
+            {t(page.titleId)}
+          </Heading>
+        )}
         {!active && notice}
+        {mcp && <McpServers busy={busy} onExpired={onExpired} />}
         {page === securityPage && (
           <SecuritySettings access={access} busy={busy} onUpdate={updateAccess} />
         )}

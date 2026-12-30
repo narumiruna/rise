@@ -8,6 +8,8 @@ import type {
   ProviderAction,
 } from "@narumitw/rise-contracts"
 import type { ModelEnv, Snapshot } from "../agent/models"
+import type { McpRecover } from "../mcp-client"
+import { McpServers } from "./mcp"
 import { Providers } from "./providers"
 import { admin } from "./routes"
 import { AdminSessions } from "./sessions"
@@ -15,11 +17,13 @@ import { withAdmin } from "./sign-in"
 
 export class ChatAccess extends DurableObject {
   #providers: Providers
+  #mcp: McpServers
   #sessions: AdminSessions
 
   constructor(ctx: DurableObjectState, env: ModelEnv) {
     super(ctx, env)
     this.#providers = new Providers(ctx.storage, env)
+    this.#mcp = new McpServers(ctx.storage, env)
     this.#sessions = new AdminSessions(ctx.storage, env.ADMIN_TOKEN)
     void ctx.blockConcurrencyWhile(async () => {
       await this.#providers.auth.trackSecrets()
@@ -31,7 +35,12 @@ export class ChatAccess extends DurableObject {
   }
 
   override fetch(request: Request) {
-    return withAdmin(request, this.#sessions, (body) => admin(request, this, body))
+    return withAdmin(request, this.#sessions, (body, session, allowed) => {
+      const { origin, pathname } = new URL(request.url)
+      if (pathname.startsWith("/api/agent/mcp"))
+        return this.#mcp.handle(request, body, { session, origin, allowed })
+      return admin(request, this, body)
+    })
   }
 
   override alarm() {
@@ -69,11 +78,31 @@ export class ChatAccess extends DurableObject {
   }
 
   modelForChat(id: number) {
-    return this.allowed(id) ? { ...this.#providers.snapshot(), grant: this.#grant(id) } : null
+    if (!this.allowed(id)) return null
+    const mcp = this.#mcp.snapshot()
+    return { ...this.#providers.snapshot(), grant: this.#grant(id), ...(mcp.length && { mcp }) }
   }
 
-  permitted(id: number, job: Snapshot) {
-    return this.allowed(id, job.grant ?? 0) && this.#providers.matches(job)
+  permitted(id: number, job: Snapshot, servers: string[] = []) {
+    return (
+      this.allowed(id, job.grant ?? 0) &&
+      this.#providers.matches(job) &&
+      servers.every((server) => this.#mcp.matches(job, server))
+    )
+  }
+
+  async authorizeMcp(id: number, job: Snapshot, server: string) {
+    const allowed = () => this.permitted(id, job, [server])
+    if (!allowed()) return
+    const target = await this.#mcp.authorize(server, allowed).catch(() => undefined)
+    return allowed() ? target : undefined
+  }
+
+  async recoverMcp(id: number, job: Snapshot, server: string, ...args: Parameters<McpRecover>) {
+    const allowed = () => this.permitted(id, job, [server])
+    if (!allowed()) return
+    const token = await this.#mcp.recover(server, allowed, ...args).catch(() => undefined)
+    return allowed() ? token : undefined
   }
 
   async authorize(id: number, job: Snapshot) {

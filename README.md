@@ -6,7 +6,7 @@ Rise is a Telegram assistant on Cloudflare Workers. The React/Radix admin page a
 
 The Worker checks permissions with the shared `ChatAccess` Durable Object. It queues approved questions in the chat's `ChatSession` Durable Object so Telegram doesn't have to wait for the model.
 
-Each `ChatSession` runs Pi Durable on an alarm. Its SQLite database holds the queue, chat history, workspace files and script data. A private Worker runs model-written JavaScript in QuickJS. File operations run in `ChatSession`, which checks the queued job and its permissions on each call.
+Each `ChatSession` runs Pi Durable on an alarm. Its SQLite database holds the queue, chat history, workspace files and script data. A private Worker runs model-written JavaScript in QuickJS. File operations and remote Model Context Protocol (MCP) calls run in `ChatSession`, which checks the queued job and its permissions on each call. `ChatAccess` owns the shared MCP settings and encrypted credentials. The sandbox has no application credentials or direct network access.
 
 ```mermaid
 flowchart TB
@@ -34,6 +34,8 @@ flowchart TB
     Session <-->|AI binding| AI[Workers AI]
     Session <-->|HTTPS| External[Pi providers]
     Session <-->|HTTPS| Custom[Approved custom endpoints]
+    Access <-->|Test connection| MCP[Approved MCP servers]
+    Session <-->|List and call tools| MCP
 ```
 
 ### Project Structure
@@ -101,7 +103,19 @@ Ask Rise to work with text files in the chat's virtual `/workspace` directory. F
 2. “Mark milk as done.”
 3. “Read the checklist and tell me only how many items are left.”
 
-Use a model that supports tool calls. The model can call `codemode` to run JavaScript. Scripts can call `read`, `write`, `edit`, `ls`, `find` and literal-text `grep`. They can also use `store()` and `load()` for small JSON values. They cannot run Bash, access your device, delete files or make network requests. A failed script does not commit its `store()` changes, but completed file writes remain.
+Use a model that supports tool calls. The model can call `codemode` to run JavaScript. Scripts can call `read`, `write`, `edit`, `ls`, `find` and literal-text `grep`. They can also use `store()` and `load()` for small JSON values. They cannot run Bash, access your device, delete workspace files or make direct network requests. A failed script does not commit its `store()` changes, but completed file writes remain.
+
+### MCP Servers
+
+**All approved, unpaused Telegram groups and private chats share the account on each enabled server.** Any group member who can address Rise can ask it to use that account, including to change or delete remote data. New tools also become available automatically. Use a separate service account with the least permissions needed. Keep the server disabled if this access is too broad.
+
+1. [Approve the service origins](#mcp-configuration). In the admin page, open **MCP Servers** → **Add server**. Enter a stable ID such as `docs` and the full HTTPS endpoint.
+2. Select **Test connection**. Auto-detect tries an anonymous request first. For a static key, choose **Bearer token** and enter the token without the `Bearer ` prefix. To replace a token, enter a new one. A blank field keeps the saved token only for the same endpoint. To clear it, select **No authentication** and test again.
+3. For OAuth, review the issuer, requested scopes and redirect URL. Select **Connect with OAuth** and approve access on the provider's site. Return in the same browser within 10 minutes. Rise lists tools automatically. Signing in or testing does not run a tool, change the active account or enable the server.
+4. Review the names, descriptions and labels. Labels are hints from the server, not permission checks. Choose **Save disabled** to keep the configuration private, or **Save and enable** and confirm the shared access. Rise tests again before saving or enabling. The overview shows the last test, not a live health check.
+5. In an approved test chat, try “List the tools on docs.” Then try a read-only request against non-sensitive test data. Verify the same access in a test group. Turn the server off in the overview to stop new calls. This keeps its credentials.
+
+Scripts can use `await tools.mcp_list({server: "docs"})` to get a JSON string with current names, descriptions and input schemas. Use `await tools.mcp_call({server: "docs", name: "search", arguments: {query: "example"}})` only if the server offers that tool and accepts those arguments. Results are text or JSON. Rise supports remote Streamable HTTP with JSON or SSE responses, not local processes, arbitrary headers, prompts, resources or binary output.
 
 ## Configuration
 
@@ -110,6 +124,24 @@ Choose **Language** on the sign-in page or in the navigation menu to switch betw
 Without a saved choice, Rise uses the first supported browser language. All Chinese variants use Traditional Chinese (Taiwan). If no language matches or a translation is missing, Rise uses Traditional Chinese (Taiwan). The Worker sends provider availability explanations in English regardless of the selected language. This setting does not change Telegram replies.
 
 All approved chats share the provider account and its costs.
+
+### MCP Configuration
+
+No MCP origin is approved by default. Add these public HTTPS origins to `vars` in **`wrangler.jsonc` only**, replacing the examples. Merge with existing variables. Both npm and `just deploy` read this file for Rise. Do not add them to `wrangler.sandbox.jsonc`.
+
+```json
+{
+  "vars": {
+    "MCP_SERVER_ORIGINS": "https://docs.example.com,https://issues.example.com",
+    "MCP_OAUTH_ORIGINS": "https://accounts.example.com"
+  }
+}
+```
+
+- Use only trusted hosts, DNS and paths. Do not allow proxies or private gateways. List origins without paths, ports or trailing slashes. Enter the path in the admin page, for example `https://docs.example.com/mcp`. Use letters, digits, hyphens, underscores, dots and slashes. IP addresses, URL credentials, query strings, fragments and HTTP redirects are not supported.
+- MCP OAuth can use the server's own origin. Approve any additional origins for resource metadata, issuer, authorization, registration or token requests in `MCP_OAUTH_ORIGINS`. This list cannot authorize tool calls. Neither list grants access to model providers.
+- For Bearer and OAuth, configure [`ENCRYPTION_KEY`](#credentials-and-device-login) and keep it stable. OAuth requires an HTTPS admin session, not just API access. The server must publish protected resource metadata for the endpoint and authorization server or OpenID configuration with the exact issuer, authorization code flow and PKCE `S256`.
+- Rise uses OAuth 2.1 with a per-issuer redirect URL: `https://<rise-host>/api/agent/mcp/oauth/callback/<issuerKey>`. Copy the exact URL from the editor. If Dynamic Client Registration (DCR) is available, Rise registers a web client only when you choose to connect. Otherwise, register that redirect URL with the provider and enter the **Client ID** and, if required, **Client secret**. Login uses the admin's browser, not Telegram.
 
 ### Admin Sign-In
 
@@ -145,7 +177,16 @@ Rise stores passkey public keys, names and verification metadata in the shared a
 - Changing provider, custom endpoint or credential revision starts a separate workspace and conversation. Returning to the same provider, endpoint version and credential revision restores its files and script data, not the old conversation. Replacing a key creates a new revision even if you enter the same key.
 - `/reset`, pausing and revoking do not erase stored history, files or script data. Pausing or revoking stops new operations and replies from the old job. Reapproving the chat can make its saved data available again.
 
+MCP servers receive the selected tool and its arguments. This can include messages, files or data from another service. Tool output can enter chat history, the model context or the workspace. Treat descriptions and results as untrusted data. A change of MCP account does not erase past results. Do not log callback query strings, authorization headers or token responses. The callback clears the URL before completing login with the original admin session.
+
 ## Troubleshooting
+
+### MCP Connections
+
+- **Cannot test:** Check the exact HTTPS origins, supported path, published metadata, scopes and credentials. A 401 alone does not mean OAuth is supported. If a test is stale, reload settings and test again. A catalog larger than the nested output limit must be reduced on the server.
+- **Reauthorization required:** Open the server settings and authorize again. With a refresh token, Rise renews access on demand. If no refresh token was issued, sign in again when access expires. An expired Rise session or login attempt requires a new login. For insufficient scope, review the provider permissions before authorizing again.
+- **Disconnect** removes the local OAuth credentials and pending login and disables the server. **Remove** also deletes the configuration. Neither revokes permission at the provider. Revoke it there if necessary.
+- **Unknown outcome:** Check the remote service before repeating an operation. Rise does not automatically resubmit a dispatched `tools/call`. It cannot guarantee exactly-once execution across services. Disabling, revoking chat access or using `/reset` cannot undo an operation already sent.
 
 ### Webhook Registration
 
@@ -175,6 +216,7 @@ Skip this section for new installations or if the Worker is already named `rise`
 ### Upgrades and Recovery
 
 - **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
+- **MCP rollback:** Disable all servers and stop new work. Cancel pending sign-ins, wait for refreshes to finish and drain jobs. Verify that the previous version can read the chat, model and workspace state. Roll back Rise and its admin page together. Keep `ACCESS`, `CHATS`, SQLite, the sandbox and `ENCRYPTION_KEY`. Do not restore old refresh tokens or turn them into Bearer tokens. If compatibility is uncertain, keep MCP disabled and fix forward. Drain jobs again before upgrading, then test each server before enabling it.
 - **Workspace upgrade:** Stop new deliveries and drain the old queue before the first upgrade. Pre-upgrade jobs have no approval version. They can finish text replies if still authorized but cannot use workspace tools. Keep the `CHATS` namespace and class names. Run `npm run deploy -- --dry-run` and confirm only the sandbox bundles QuickJS WASM. Use `npm run deploy` to update both Workers without changing the webhook. Verify the sandbox has no public routes. Try the [checklist](#workspace) in two approved test chats, then check isolation, restart and `/reset`.
 - **Workspace rollback:** Drain the queue and finish all scripts before rolling back Rise. Do not use an older Worker with pending tool calls or jobs that lost permission. If you cannot verify compatibility, pause affected chats and fix forward. Keep SQLite intact. Retire the sandbox only after no Worker refers to it. Before upgrading again, stop new deliveries and drain the older Worker's queue too. Rise discards pending jobs if their approval cannot be verified across versions.
 - **Unreadable credential:** If **Check Local Settings** reports **Unreadable Credential**, ask the operator to restore the original `ENCRYPTION_KEY`. Check again after deployment. If recovery is impossible, confirm **Disconnect** and set up the connection again.
@@ -195,7 +237,8 @@ Rise keeps the Telegram update ID for each accepted question and reset. A retrie
 - At most six tool rounds per question. A script has a 10-second deadline, 10,000 QuickJS interrupt polls, 32 MiB of VM memory and 24 nested calls. Script options can lower the deadline or output budget, not raise them.
 - Each file and each nested result is limited to 32 KiB. Paths are limited to 512 characters including the `/workspace/` prefix. Request up to 32 `grep` matches per page. Large pages can return fewer results. Use the returned offsets to continue. If one entry exceeds the limit, reduce the search context or shorten the line. A call accepts up to 64 KiB of JSON arguments. The saved JSON store is limited to 64 KiB per workspace.
 - Script output is text only. The script result, including store writes, is limited to 128 KiB. Rise limits text output to an estimated 2,048 tokens. Pi caps tool content at 16 KiB before it appends any diagnostics. Use smaller files or return a summary if output is cut.
-- Tool rounds can add model requests. Both Workers share the account's quotas. Sandbox requests, time waiting for tools, SQLite operations and retained data can incur charges. These limits are not a spending cap. Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) for your plan.
+- You can save up to 8 MCP servers with up to 256 tools each. Each MCP connection has a 7-second timeout, at most 8 HTTP requests and 256 KiB per protocol message. OAuth discovery has a separate 5-second budget for up to 5 requests. Registration, code exchange and refresh each allow one 5-second request. OAuth responses are limited to 128 KiB each. MCP calls count toward the same script deadline and nested limits, including time waiting for authentication. A catalog or result over 32 KiB fails instead of returning partial JSON.
+- Each test or call can use multiple requests. The service can charge the shared account. Tool rounds can add model requests. Both Workers share the account's quotas. Sandbox requests, time waiting for tools, SQLite operations and retained data can incur charges. These limits are not a spending cap. Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) for your plan.
 
 ### Provider Compatibility
 

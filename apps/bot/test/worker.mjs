@@ -11,6 +11,8 @@ import { Miniflare } from "miniflare"
 import { registerAdminTests } from "./admin.mjs"
 import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
 import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
+import { mcpOutbound, registerMcpTests } from "./mcp.mjs"
+import { mcpOAuthOutbound, registerMcpOAuthTests } from "./mcp-oauth.mjs"
 import { providerOutbound, registerProviderTests } from "./providers.mjs"
 import { holdSandbox, registerWorkspaceTests, scriptResponse } from "./workspace.mjs"
 
@@ -28,6 +30,7 @@ const privateMarkers = [
   "mock-authorization",
   "mock-verifier",
   "mock-kimi-",
+  "mock-mcp-",
   "mock-xai-",
   "rotated-openai",
   "private upstream",
@@ -60,9 +63,12 @@ function manifest(contents, fixture) {
 // Exercise Pi's real OAuth client and stream parsers against simulated services.
 async function outbound(request) {
   if (request.url === "https://gate.test/") return holdSandbox()
+  const { origin, hostname, pathname } = new URL(request.url)
+  if (hostname === "mcp.example.com") return mcpOutbound(request)
+  if (["docs.example.com", "accounts.example.com"].includes(hostname))
+    return mcpOAuthOutbound(request)
   const extra = await providerOutbound(request, completion, responses)
   if (extra) return extra
-  const { origin, hostname, pathname } = new URL(request.url)
   if (origin === "https://auth.openai.com") return authorize(request)
   if (origin === "https://auth.kimi.com") return authorizeKimi(request)
   if (origin === "https://auth.x.ai") return authorizeXai(request)
@@ -1071,6 +1077,28 @@ registerWorkspaceTests({
   session,
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
 })
+
+const mcpFixtures = {
+  access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
+  fetch: (...args) => worker.dispatchFetch(...args),
+  api: providerApi,
+  admin,
+  send,
+  delivered,
+  deliveries,
+  requests,
+  restart,
+  assertSealed,
+  encryption,
+}
+registerMcpTests({
+  ...mcpFixtures,
+  session,
+  rejectDelivery: () => {
+    rejectNextDelivery = true
+  },
+})
+registerMcpOAuthTests({ ...mcpFixtures, sensitive })
 
 registerProviderTests({
   start,

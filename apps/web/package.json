@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "node --test test/i18n.mjs",
+    "test": "node --test test/*.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
