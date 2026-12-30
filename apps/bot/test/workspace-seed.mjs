@@ -11,6 +11,11 @@ import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 export { default } from "../src/index.ts"
 
 export class ChatAccess extends Access {
+  legacyReapprove(id) {
+    this.ctx.storage.sql.exec("DELETE FROM chats WHERE id = ?", id)
+    this.seedApproval(id, false)
+  }
+
   seedApproval(id, paused) {
     this.ctx.storage.sql.exec("INSERT INTO chats (id, paused) VALUES (?, ?)", id, Number(paused))
   }
@@ -36,6 +41,10 @@ export class ChatSession extends Session {
       },
       context,
     )
+  }
+
+  drained() {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM telegram_inbox LIMIT 1").toArray().length === 0
   }
 
   queueLegacy(input) {

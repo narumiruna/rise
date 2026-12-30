@@ -17,7 +17,23 @@ import {
 } from "@earendil-works/pi-durable/codemode"
 import { type WorkspaceJob, workspaceExtension } from "./workspace"
 
-const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength
+// Count a lower bound before JSON expands control characters. Once
+// over budget, do not build a complete string or a second UTF-8 copy.
+function fits(value: unknown, budget: number) {
+  let remaining = budget
+  try {
+    const json = JSON.stringify(value, function (key, item) {
+      if (item === undefined) return item
+      remaining -= 1 + (Array.isArray(this) ? 0 : key.length)
+      if (typeof item === "string") remaining -= item.length
+      if (remaining < 0) throw new RangeError("JSON budget exceeded")
+      return item
+    })
+    return json.length <= budget && new TextEncoder().encode(json).length <= budget
+  } catch {
+    return false
+  }
+}
 
 function failure(message: string): CodemodeResult {
   return { ok: false, error: { kind: "sandbox", message }, calls: [], output: [] }
@@ -42,10 +58,11 @@ class ChatSandbox extends RemoteCodemodeSandbox {
     const job = this.current()
     if (!job) throw new Error("No active job")
     let calls = 0
-    const run = super.start(code, {
+    // Pi keeps the newline after our synthetic options directive.
+    const run = super.start(code.replace(/^\n/, ""), {
       ...options,
       onCall(call) {
-        if (++calls > 24 || size(call.args) > 64 * 1024) throw new Error("Workspace call limit")
+        if (++calls > 24 || !fits(call.args, 64 * 1024)) throw new Error("Workspace call limit")
         options.onCall(call)
       },
     })
@@ -61,11 +78,11 @@ class ChatSandbox extends RemoteCodemodeSandbox {
         if (job !== this.current() || !(await job.permitted())) return failure("Access denied")
         if (result.output.some((item) => item.type === "image"))
           return failure("Image output is unavailable")
-        if (size(result) > 128 * 1024) return failure("Script result too large")
+        if (!fits(result, 128 * 1024)) return failure("Script result too large")
         if (result.ok) {
           const values = { ...options.store, ...result.storeWrites.set }
           for (const key of result.storeWrites.delete) delete values[key]
-          if (size(values) > 64 * 1024) return failure("Script store exceeds 64 KiB")
+          if (!fits(values, 64 * 1024)) return failure("Script store exceeds 64 KiB")
         }
         return result
       }),

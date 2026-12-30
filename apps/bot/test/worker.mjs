@@ -978,6 +978,8 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
   await send(201, 4, "after upgrade")
   assert.equal((await delivered(201, 2)).text, "Pi says legacy queue")
   assert.equal((await delivered(201, 4)).text, "Pi says after upgrade")
+  assert.ok(!requests[offset].tools?.length)
+  assert.equal(requests[offset + 1].tools[0].function.name, "codemode")
   assert.deepEqual(
     requests.slice(offset).map((r) => r.model),
     [glm.modelId, gemma.modelId],

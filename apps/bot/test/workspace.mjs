@@ -283,9 +283,13 @@ export function registerWorkspaceTests({
   test("Workspace: re-upgrade drops unversioned jobs without proof of continuous approval", async () => {
     const state = "workspace-rollback-grant"
     const id = 448
-    await restart(state)
+    await restart(state, {}, "workspace-seed")
     await admin(id, "approve")
     await run(id, 283, 'await tools.write({path:"/workspace/x",content:"kept"})')
+    // Observing sendMessage does not guarantee the alarm committed its acknowledgement.
+    const chat = await session(id)
+    for (let i = 0; i < 100 && !(await chat.drained()); i++) await wait(10)
+    assert.ok(await chat.drained())
     await restart(state, {}, "workspace-seed")
     await (await session(id)).queueLegacy({
       updateId: 284,
@@ -388,6 +392,30 @@ export function registerWorkspaceTests({
     assert.match(await run(id, 245, 'return load("image") ?? "no image"'), /no image/)
   })
 
+  test("Workspace: large escaped results fail without blocking the next job", async () => {
+    const id = 450
+    await restart("workspace-escaped")
+    await admin(id, "approve")
+    const oversized = await run(
+      id,
+      290,
+      'store("saved", true); for(let i=0;i<6;i++) text("\\u0001".repeat(128*1024))',
+    )
+    assert.match(oversized, /Script failed.*too large/s)
+    assert.match(await run(id, 291, 'return load("saved") ?? "working"'), /working/)
+  })
+
+  test("Workspace: script line numbers include only the submitted options", async () => {
+    const id = 451
+    await restart("workspace-lines")
+    await admin(id, "approve")
+    assert.match(await run(id, 292, 'throw Error("line")'), /codemode\.js:1:/)
+    assert.match(
+      await run(id, 293, '// @options: {"timeout_ms":5000}\nthrow Error("line")'),
+      /codemode\.js:2:/,
+    )
+  })
+
   test("Workspace: failed scripts keep completed files but discard store writes and enforce limits", async () => {
     const id = 405
     await restart("workspace-limits")
@@ -466,7 +494,7 @@ export function registerWorkspaceTests({
     assert.match(await run(id, 32, 'return load("runs")'), /Output:\s*1$/)
   })
 
-  test("Workspace: only uninterrupted legacy approvals can run pre-upgrade jobs", async () => {
+  test("Workspace: pre-upgrade jobs cannot inherit file tools without a recorded grant", async () => {
     const state = "workspace-legacy-grants"
     await restart(state, {}, "workspace-seed")
     const active = 430
@@ -474,7 +502,9 @@ export function registerWorkspaceTests({
     const revoked = 432
     await (await access()).seedApproval(active, false)
     await (await access()).seedApproval(paused, true)
-    const chats = [active, paused, revoked]
+    const reapproved = 433
+    await (await access()).seedApproval(reapproved, false)
+    const chats = [active, paused, revoked, reapproved]
     const text = scriptPrompt(90, 'await tools.write({path:"/workspace/legacy",content:"old"})')
     for (const id of chats) {
       await (await session(id)).queueLegacy({
@@ -485,7 +515,9 @@ export function registerWorkspaceTests({
       })
     }
 
+    await (await access()).legacyReapprove(reapproved)
     await restart(state)
+    const start = requests.length
     await admin(active, "approve")
     await admin(paused, "resume")
     await admin(revoked, "approve")
@@ -495,13 +527,16 @@ export function registerWorkspaceTests({
         91,
         'return JSON.parse(await tools.ls({path:"/workspace"})).count',
       )
-      assert.match(files, id === active ? /Output:\s*1$/ : /Output:\s*0$/)
+      assert.match(files, /Output:\s*0$/)
     }
+    const old = requests.slice(start).filter((r) => r.messages.at(-1).content === text)
+    assert.equal(old.length, 2)
+    assert.ok(old.every((r) => !r.tools?.length))
     assert.deepEqual(
       deliveries
         .filter((d) => chats.includes(d.chat_id) && d.reply_parameters.message_id === 90)
         .map((d) => d.chat_id),
-      [active],
+      [active, reapproved],
     )
   })
 

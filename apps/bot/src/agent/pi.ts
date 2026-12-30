@@ -22,10 +22,14 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
     context,
   )
   const root = await harness.root(context, { agent: { ...agent, model: defaultModel } })
-  // root() only applies defaults when creating a conversation.
-  const existing = await root.agent(context)
-  if (existing.instructions !== agent.instructions || existing.tools[0]?.name !== "codemode")
-    await root.configure(agent, context)
+  // An unversioned job cannot prove uninterrupted approval. It may
+  // finish a legacy text conversation, but must never acquire new tools.
+  const textOnly = {
+    instructions:
+      "你是 Telegram 助理 Rise。簡明回答，使用與提問相同的語言。中文使用台灣繁體中文。使用純文字，不要加上訊息編號。你無法存取外部工具或使用者的裝置。",
+    tools: [],
+    modelTools: [],
+  }
   // Don't resume surviving work with a different job's destination or grant.
   // Submitting an input starts Pi's scheduler, including after a restart.
   const abort = async () => {
@@ -56,7 +60,9 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       isCurrent: () => boolean,
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
-      const { model: current, thinkingLevel: previousLevel } = await root.agent(context)
+      const existing = await root.agent(context)
+      const { model: current, thinkingLevel: previousLevel } = existing
+      const legacy = snapshot.grant === undefined
       const destination = JSON.stringify([provider, version, revision])
       const previous = storage.kv.get<string>("agent-destination")
       // A changed endpoint or account is a new privacy boundary even if its ID is unchanged.
@@ -69,8 +75,15 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       const grant = snapshot.grant ?? 0
       if (changed) await reset()
       else if ((storage.kv.get<number>("agent-grant") ?? 0) !== grant) await abort()
-      await selectStore(root, destination)
+      if (!legacy) await selectStore(root, destination)
       if (!(await permitted())) return
+      // root() only applies defaults when creating a conversation.
+      const desired = legacy ? textOnly : agent
+      if (
+        existing.instructions !== desired.instructions ||
+        existing.tools[0]?.name !== desired.tools[0]?.name
+      )
+        await root.configure(desired, context)
       prepare(chatId, snapshot, isCurrent)
       if (changed || current?.modelId !== modelId || previousLevel !== thinkingLevel) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
@@ -78,7 +91,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       storage.kv.put("agent-destination", destination)
       storage.kv.put("agent-grant", grant)
       storage.kv.put("agent-submission", updateId)
-      activate({ destination, permitted })
+      if (!legacy) activate({ destination, permitted })
       const result = await submit(updateId, text).finally(() => activate(undefined))
       storage.kv.delete("agent-submission")
       if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
