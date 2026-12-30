@@ -6,9 +6,15 @@ import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { defaultModel } from "../src/agent/models.ts"
 import { selectStore } from "../src/agent/workspace.ts"
-import { ChatSession as Session } from "../src/index.ts"
+import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
-export { ChatAccess, default } from "../src/index.ts"
+export { default } from "../src/index.ts"
+
+export class ChatAccess extends Access {
+  seedApproval(id, paused) {
+    this.ctx.storage.sql.exec("INSERT INTO chats (id, paused) VALUES (?, ?)", id, Number(paused))
+  }
+}
 
 async function open(storage) {
   const harness = await Harness.open(
@@ -22,7 +28,15 @@ async function open(storage) {
 }
 
 export class ChatSession extends Session {
+  queueLegacy(input) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO telegram_inbox (payload) VALUES (?)",
+      JSON.stringify(input),
+    )
+  }
+
   async queueReset(input) {
+    input.model = await this.env.ACCESS.getByName("admin").modelForChat(input.target.chatId)
     const { storage } = this.ctx
     storage.sql.exec(
       "INSERT INTO telegram_inbox (payload) VALUES (NULL), (?)",

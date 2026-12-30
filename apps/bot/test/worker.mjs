@@ -1064,6 +1064,7 @@ registerWorkspaceTests({
     rejectNextDelivery = true
   },
   session: async (id) => (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id)),
+  access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
 })
 
 registerProviderTests({

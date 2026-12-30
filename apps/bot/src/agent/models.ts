@@ -148,15 +148,17 @@ function workersAI(ai: Ai) {
 // generation (including an alarm retry), never from the persisted queue.
 export function agentModels(env: ModelEnv) {
   const models = createModels()
-  function prepare(chatId: number, snapshot: Snapshot) {
+  function prepare(chatId: number, snapshot: Snapshot, isCurrent: () => boolean) {
     models.clearProviders()
     const { provider: id, modelId, endpoint } = snapshot
     const auth = {
       apiKey: {
         name: id,
         resolve: async () => {
+          // /reset removes the queued job without changing provider access.
+          if (!isCurrent()) throw new Error("Chat job cancelled")
           const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
-          if (!auth) throw new Error("Provider access unavailable")
+          if (!auth || !isCurrent()) throw new Error("Provider access unavailable")
           return { auth }
         },
       },

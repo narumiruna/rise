@@ -70,6 +70,7 @@ export function registerWorkspaceTests({
   glm,
   rejectDelivery,
   session,
+  access,
 }) {
   const run = async (id, update, code, extra) => {
     const prompt = scriptPrompt(update, code)
@@ -244,6 +245,45 @@ export function registerWorkspaceTests({
     assert.match(await run(id, 32, 'return load("runs")'), /Output:\s*1$/)
   })
 
+  test("Workspace: only uninterrupted legacy approvals can run pre-upgrade jobs", async () => {
+    const state = "workspace-legacy-grants"
+    await restart(state, {}, "workspace-seed")
+    const active = 430
+    const paused = 431
+    const revoked = 432
+    await (await access()).seedApproval(active, false)
+    await (await access()).seedApproval(paused, true)
+    const chats = [active, paused, revoked]
+    const text = scriptPrompt(90, 'await tools.write({path:"/workspace/legacy",content:"old"})')
+    for (const id of chats) {
+      await (await session(id)).queueLegacy({
+        target: { chatId: id, messageId: 90 },
+        updateId: 90,
+        model: gemma,
+        text,
+      })
+    }
+
+    await restart(state)
+    await admin(active, "approve")
+    await admin(paused, "resume")
+    await admin(revoked, "approve")
+    for (const id of chats) {
+      const files = await run(
+        id,
+        91,
+        'return JSON.parse(await tools.ls({path:"/workspace"})).count',
+      )
+      assert.match(files, id === active ? /Output:\s*1$/ : /Output:\s*0$/)
+    }
+    assert.deepEqual(
+      deliveries
+        .filter((d) => chats.includes(d.chat_id) && d.reply_parameters.message_id === 90)
+        .map((d) => d.chat_id),
+      [active],
+    )
+  })
+
   test("Workspace: a same-millisecond reset wakes the next queued script", async () => {
     const id = 408
     await restart("workspace-clock", {}, "workspace-seed")
@@ -251,7 +291,6 @@ export function registerWorkspaceTests({
     const delay = await (await session(id)).queueReset({
       target: { chatId: id, messageId: 35 },
       updateId: 35,
-      model: gemma,
       text: scriptPrompt(35, "return 42"),
     })
     assert.ok(delay > 0, "The next alarm needs a distinct timestamp")
@@ -322,6 +361,7 @@ export function registerWorkspaceTests({
         return "stale"
       `,
       )
+      const offset = requests.length
       await duringScript(
         () => send(id, 50 + n, prompt),
         async () => {
@@ -341,6 +381,10 @@ export function registerWorkspaceTests({
         /\["before",null\]/,
       )
       assert.equal(deliveries.filter((d) => d.chat_id === id).length, 1)
+      const oldJob = requests
+        .slice(offset)
+        .filter((r) => r.messages.findLast((m) => m.role === "user")?.content === prompt)
+      assert.equal(oldJob.length, 1, `No further inference after ${action}`)
     }
   })
 

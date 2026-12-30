@@ -99,13 +99,14 @@ export class ChatAccess extends DurableObject {
 
   change({ id, action }: Change) {
     const sql = this.ctx.storage.sql
-    // Resuming or approving again must not revive a job that lost access.
-    if ((action === "pause" || action === "revoke") && this.allowed(id)) {
-      this.ctx.storage.kv.put(`chat-grant:${id}`, this.#grant(id) + 1)
-    }
+    const wasAllowed = this.allowed(id)
     if (action === "approve") sql.exec("INSERT OR IGNORE INTO chats (id) VALUES (?)", id)
     else if (action === "revoke") sql.exec("DELETE FROM chats WHERE id = ?", id)
     else sql.exec("UPDATE chats SET paused = ? WHERE id = ?", Number(action === "pause"), id)
+    // Legacy jobs have grant zero. Start a new grant on activation even
+    // if the chat was paused or revoked before grants were recorded.
+    if (!wasAllowed && this.allowed(id))
+      this.ctx.storage.kv.put(`chat-grant:${id}`, this.#grant(id) + 1)
     return this.list()
   }
 }

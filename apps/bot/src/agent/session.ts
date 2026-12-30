@@ -74,8 +74,8 @@ export class ChatSession extends DurableObject {
     const token = this.env.BOT_TOKEN
     if (!token) throw new Error("Missing BOT_TOKEN")
     const access = this.env.ACCESS.getByName("admin")
-    const permitted = async () =>
-      (await access.permitted(target.chatId, input.model)) && this.#first()?.id === id
+    const current = () => this.#first()?.id === id
+    const permitted = async () => (await access.permitted(target.chatId, input.model)) && current()
     let answer: string | undefined
     if (await permitted()) {
       const agent = await this.#open()
@@ -84,15 +84,12 @@ export class ChatSession extends DurableObject {
         if (!(await permitted())) stale = true
         return !stale
       }
-      answer = await agent.answer(target.chatId, updateId, text, input.model, guard)
+      answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)
       if (stale || (answer && !(await permitted()))) return
     }
     // A failed provider login can invalidate its own credential. Only the
     // generic error may still go to the original, continuously approved chat.
-    if (
-      !answer &&
-      (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || this.#first()?.id !== id)
-    )
+    if (!answer && (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()))
       return
     await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
   }

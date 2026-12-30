@@ -49,6 +49,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       text: string,
       snapshot: Snapshot,
       permitted: () => Promise<boolean>,
+      isCurrent: () => boolean,
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
       const { model: current, thinkingLevel: previousLevel } = await root.agent(context)
@@ -64,7 +65,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       if (changed) await reset()
       await selectStore(root, destination)
       if (!(await permitted())) return
-      prepare(chatId, snapshot)
+      prepare(chatId, snapshot, isCurrent)
       if (changed || current?.modelId !== modelId || previousLevel !== thinkingLevel) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
       }
