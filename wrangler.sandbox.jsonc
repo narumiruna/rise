@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rise-sandbox",
+  "main": "apps/bot/src/sandbox.ts",
+  "compatibility_date": "2026-12-08",
+  "secrets": { "required": [] },
+  "workers_dev": false,
+  "preview_urls": false,
+  "exports": {
+    "CodemodeSandbox": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

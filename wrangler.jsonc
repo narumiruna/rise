@@ -18,7 +18,12 @@
   "durable_objects": {
     "bindings": [
       { "name": "ACCESS", "class_name": "ChatAccess" },
-      { "name": "CHATS", "class_name": "ChatSession" }
+      { "name": "CHATS", "class_name": "ChatSession" },
+      {
+        "name": "CODEMODE_SANDBOX",
+        "class_name": "CodemodeSandbox",
+        "script_name": "rise-sandbox"
+      }
     ]
   },
   "exports": {

@@ -64,12 +64,16 @@ export class ChatAccess extends DurableObject {
     return { configured: await this.#providers.check(id) }
   }
 
+  #grant(id: number) {
+    return this.ctx.storage.kv.get<number>(`chat-grant:${id}`) ?? 0
+  }
+
   modelForChat(id: number) {
-    return this.allowed(id) ? this.#providers.snapshot() : null
+    return this.allowed(id) ? { ...this.#providers.snapshot(), grant: this.#grant(id) } : null
   }
 
   permitted(id: number, job: Snapshot) {
-    return this.allowed(id) && this.#providers.matches(job)
+    return this.allowed(id, job.grant ?? 0) && this.#providers.matches(job)
   }
 
   async authorize(id: number, job: Snapshot) {
@@ -78,7 +82,8 @@ export class ChatAccess extends DurableObject {
     return this.permitted(id, job) ? auth : undefined
   }
 
-  allowed(id: number) {
+  allowed(id: number, grant?: number) {
+    if (grant !== undefined && grant !== this.#grant(id)) return false
     return (
       this.ctx.storage.sql.exec("SELECT 1 FROM chats WHERE id = ? AND paused = 0", id).toArray()
         .length > 0
@@ -94,6 +99,10 @@ export class ChatAccess extends DurableObject {
 
   change({ id, action }: Change) {
     const sql = this.ctx.storage.sql
+    // Resuming or approving again must not revive a job that lost access.
+    if ((action === "pause" || action === "revoke") && this.allowed(id)) {
+      this.ctx.storage.kv.put(`chat-grant:${id}`, this.#grant(id) + 1)
+    }
     if (action === "approve") sql.exec("INSERT OR IGNORE INTO chats (id) VALUES (?)", id)
     else if (action === "revoke") sql.exec("DELETE FROM chats WHERE id = ?", id)
     else sql.exec("UPDATE chats SET paused = ? WHERE id = ?", Number(action === "pause"), id)

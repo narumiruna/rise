@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all"
+import { duringScript, scriptPrompt, scriptResponse } from "./workspace.mjs"
 
 const gemma = { provider: "cloudflare-workers-ai", modelId: "@cf/google/gemma-4-26b-a4b-it" }
 const openai = { provider: "openai", modelId: "gpt-5.4-mini" }
@@ -50,7 +51,7 @@ export async function providerOutbound(request, completion, responses) {
   if (text === "hold") await pause()
   if (text === "redirect")
     return Response.redirect("https://blocked.example.com/v1/chat/completions", 307)
-  return completion("studio reply")
+  return scriptResponse(body, completion) ?? completion("studio reply")
 }
 
 async function pause() {
@@ -82,6 +83,7 @@ export function registerProviderTests({
   fetch,
   external,
   assertSealed,
+  deliveries,
   encryption,
 }) {
   const env = {
@@ -302,6 +304,78 @@ export function registerProviderTests({
       "The administrator has not approved this endpoint’s origin.",
     )
     await action({ action: "remove", id: custom.id })
+  })
+
+  test("Workspace: A → B → A isolates files and store across providers, revisions and endpoints", async () => {
+    const id = 420
+    const state = "workspace-providers"
+    await restart(state)
+    await save(custom)
+    await connect("private-studio-key")
+    const select = (current) => policy(current, [gemma, selection])
+    await select(gemma)
+    await admin(id, "approve")
+    const round = async (n, name) => {
+      await send(
+        id,
+        n,
+        scriptPrompt(
+          n,
+          `
+        const path="/workspace/todo.md"
+        const old=await tools.read({path}).catch(()=>"missing")
+        const previous=load("owner") ?? "none"
+        await tools.write({path,content:"${name}"})
+        store("owner","${name}")
+        return [old,previous]`,
+        ),
+      )
+      return (await delivered(id, n)).text
+    }
+    assert.match(await round(90, "A"), /\["missing","none"\]/)
+    await select(selection)
+    assert.match(await round(91, "B"), /\["missing","none"\]/)
+    await select(gemma)
+    assert.match(await round(92, "A2"), /\["A","A"\]/)
+    await restart(state)
+    await select(selection)
+    assert.match(await round(93, "B2"), /\["B","B"\]/)
+    assert.doesNotMatch(upstream.at(-1).messages, /workspace 9[012]|A2|rise-%5B/)
+    await connect("private-studio-key")
+    assert.match(await round(94, "B3"), /\["missing","none"\]/)
+    const endpoint = "https://two.example.com/v1"
+    await save({ ...custom, endpoint })
+    await connect("private-other-key", custom.id, 200, endpoint)
+    assert.match(await round(95, "C"), /\["missing","none"\]/)
+    assert.doesNotMatch(upstream.at(-1).messages, /workspace 9[0-4]|B3|rise-%5B/)
+    await select(gemma)
+    assert.match(await round(96, "A3"), /\["A2","A2"\]/)
+  })
+
+  test("Workspace: rotating credentials during a script blocks its next call and stale reply", async () => {
+    const id = 421
+    await restart("workspace-gate")
+    await save(custom)
+    await connect("private-studio-key")
+    await policy(selection, [selection])
+    await admin(id, "approve")
+    const prompt = scriptPrompt(
+      97,
+      `/* hold */
+      await tools.write({path:"/workspace/x",content:"first"})
+      await tools.write({path:"/workspace/x",content:"second"})
+      return "stale"`,
+    )
+    const offset = upstream.length
+    await duringScript(
+      () => send(id, 97, prompt),
+      () => connect("private-studio-key"),
+    )
+    await send(id, 98, "new account")
+    assert.equal((await delivered(id, 98)).text, "studio reply")
+    assert.equal(deliveries.filter((d) => d.chat_id === id).length, 1)
+    assert.equal(upstream.length, offset + 2)
+    assert.doesNotMatch(upstream.at(-1).messages, /first|second|workspace 97/)
   })
 
   test("Custom provider endpoint changes isolate context and revoke queued requests; removed permissions stop retries", async () => {

@@ -1,15 +1,19 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
-import { AssistantEntry, createRegistry, Harness } from "@earendil-works/pi-durable"
+import { AssistantEntry, Harness } from "@earendil-works/pi-durable"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
+import { sessionTools } from "./codemode"
 import { agentModels, defaultModel, type Snapshot } from "./models"
+import { selectStore } from "./workspace"
 
-export async function openAgent(storage: DurableObjectStorage, env: Env) {
+export async function openAgent(ctx: DurableObjectState, env: Env) {
+  const { storage } = ctx
+  const { registry, agent, activate } = sessionTools(ctx, env)
   const { models, prepare } = agentModels(env)
   const harness = await Harness.open(
     await openDurableObjectSqliteStorage(storage),
     {
       models,
-      registry: createRegistry(),
+      registry,
       settings: {
         stream: { timeoutMs: 45000, transport: "sse" },
         retry: { enabled: true, maxRetries: 1, baseDelayMs: 500 },
@@ -17,14 +21,11 @@ export async function openAgent(storage: DurableObjectStorage, env: Env) {
     },
     context,
   )
-  const root = await harness.root(context, {
-    agent: {
-      model: defaultModel,
-      instructions:
-        "你是 Telegram 助理 Rise。簡明回答，使用與提問相同的語言。中文使用台灣繁體中文。使用純文字，不要加上訊息編號。你無法存取外部工具或使用者的裝置。",
-      tools: [],
-    },
-  })
+  const root = await harness.root(context, { agent: { ...agent, model: defaultModel } })
+  // root() only applies defaults when creating a conversation.
+  const existing = await root.agent(context)
+  if (existing.instructions !== agent.instructions || existing.tools[0]?.name !== "codemode")
+    await root.configure(agent, context)
   // Don't resume surviving work with a different job's destination or grant.
   // Submitting an input starts Pi's scheduler, including after a restart.
   const reset = async () => {
@@ -33,13 +34,21 @@ export async function openAgent(storage: DurableObjectStorage, env: Env) {
     await root.reset(undefined, context)
     storage.kv.delete("agent-submission")
   }
+  async function submit(updateId: number, text: string) {
+    const input = await root.submit(
+      { type: "input", content: text, requestId: `telegram:${updateId}` },
+      context,
+    )
+    return input.wait(context)
+  }
   return {
     reset,
     async answer(
       chatId: number,
       updateId: number,
       text: string,
-      snapshot: Snapshot = defaultModel,
+      snapshot: Snapshot,
+      permitted: () => Promise<boolean>,
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
       const { model: current, thinkingLevel: previousLevel } = await root.agent(context)
@@ -53,21 +62,16 @@ export async function openAgent(storage: DurableObjectStorage, env: Env) {
           ? previous !== destination
           : current?.provider !== provider || Boolean(version || revision))
       if (changed) await reset()
+      await selectStore(root, destination)
+      if (!(await permitted())) return
       prepare(chatId, snapshot)
       if (changed || current?.modelId !== modelId || previousLevel !== thinkingLevel) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
       }
       storage.kv.put("agent-destination", destination)
       storage.kv.put("agent-submission", updateId)
-      const input = await root.submit(
-        {
-          type: "input",
-          content: text,
-          requestId: `telegram:${updateId}`,
-        },
-        context,
-      )
-      const result = await input.wait(context)
+      activate({ destination, permitted })
+      const result = await submit(updateId, text).finally(() => activate(undefined))
       storage.kv.delete("agent-submission")
       if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
         return

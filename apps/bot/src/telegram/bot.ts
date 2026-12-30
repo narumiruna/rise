@@ -14,10 +14,11 @@ export type Update = { update_id: number; message?: Message }
 
 const help = [
   "我是 Rise，由 Pi Agent 協助回答問題。核准後的訊息會儲存在此聊天室的對話紀錄，並交給管理員指定的 AI 服務處理。",
-  "群組中請 @我，或回覆我的訊息。",
+  "群組中請 @我，或回覆我的訊息。所有成員與話題共用對話和檔案。",
+  "可請我在 /workspace 建立、搜尋和編輯文字檔，用 JavaScript 整理資料。不支援 Bash。檔案內容可能傳給 AI 服務，請勿存放機密。",
   "/id 查看聊天室與使用者 ID",
   "/stats 查看本聊天室的訊息數",
-  "/reset 開始新對話並將訊息數歸零",
+  "/reset 開始新對話並將訊息數歸零，保留檔案與腳本儲存的資料",
 ].join("\n")
 
 // Adapted from Sumire's isBotAddressed and stripBotMention for text-only webhooks.
@@ -71,6 +72,7 @@ export async function telegram(update: Update, username: string, env: Env) {
     action,
   )
   if (count === null || action === "message") return
-  if (action === "reset") return send("已開始新對話，訊息數已歸零。")
+  if (action === "reset")
+    return send("已開始新對話，訊息數已歸零。已保留 /workspace 檔案與腳本儲存的資料。")
   return send(`目前共 ${count} 則訊息。`)
 }

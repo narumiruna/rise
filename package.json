@@ -12,10 +12,10 @@
   ],
   "scripts": {
     "start": "npm run dev",
-    "dev": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false wrangler dev",
+    "dev": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false wrangler dev -c wrangler.jsonc -c wrangler.sandbox.jsonc",
     "deploy": "node scripts/deploy.mjs",
     "webhook": "node scripts/webhook.mjs",
-    "cf-typegen": "wrangler types apps/bot/worker-configuration.d.ts",
+    "cf-typegen": "wrangler types apps/bot/worker-configuration.d.ts -c wrangler.jsonc -c wrangler.sandbox.jsonc",
     "build:web": "npm run build --workspace apps/web",
     "build": "npm run cf-typegen && npm run typecheck",
     "typecheck": "npm run typecheck --workspaces --if-present",

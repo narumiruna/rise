@@ -1,0 +1,353 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { setTimeout as wait } from "node:timers/promises"
+
+const scripts = new Map()
+let gate
+
+export function scriptPrompt(update, code) {
+  const prompt = `workspace ${update}`
+  scripts.set(prompt, code)
+  return prompt
+}
+
+// Echo the tool message so tests observe exactly what the model received.
+export function scriptResponse(body, completion) {
+  const last = body.messages.at(-1)
+  const prompt = body.messages.findLast((m) => m.role === "user")?.content
+  const code = scripts.get(prompt)
+  if (!code) return
+  if (last.role === "tool" && code.startsWith("/* unsupported */"))
+    return new Response("unsupported tool result", { status: 400 })
+  if (last.role === "tool" && !code.startsWith("/* repeat */")) return completion(last.content)
+  const call = {
+    index: 0,
+    type: "function",
+    id: `call_${body.messages.length}`,
+    function: { name: "codemode", arguments: JSON.stringify({ code }) },
+  }
+  const chunk = (delta, finish_reason = null) =>
+    `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`
+  return new Response(
+    [
+      chunk({ role: "assistant", tool_calls: [call] }),
+      chunk({}, "tool_calls"),
+      "data: [DONE]\n\n",
+    ].join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  )
+}
+
+export async function holdSandbox() {
+  gate.started.resolve()
+  await gate.resume.promise
+  return new Response()
+}
+
+export async function duringScript(start, change) {
+  gate = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+  try {
+    await start()
+    await Promise.race([
+      gate.started.promise,
+      wait(5000, null, { ref: false }).then(() => assert.fail("Sandbox did not reach first call")),
+    ])
+    await change()
+  } finally {
+    gate.resume.resolve()
+  }
+}
+
+export function registerWorkspaceTests({
+  restart,
+  admin,
+  send,
+  delivered,
+  requests,
+  deliveries,
+  modelSettings,
+  gemma,
+  glm,
+  rejectDelivery,
+  session,
+}) {
+  const run = async (id, update, code, extra) => {
+    const prompt = scriptPrompt(update, code)
+    await send(id, update, id < 0 ? `@risebot ${prompt}` : prompt, extra)
+    return (await delivered(id, update)).text
+  }
+
+  test("Workspace: Workers AI offers only codemode and runs QuickJS across Workers", async () => {
+    await restart("workspace")
+    await admin(401, "approve")
+    const offset = requests.length
+    const result = await run(
+      401,
+      1,
+      `return [6 * 7, ALL_TOOLS.map(t => t.name).sort(), typeof models, typeof fetch, typeof process]`,
+    )
+    assert.deepEqual(
+      requests[offset].tools?.map((t) => t.function.name),
+      ["codemode"],
+    )
+    assert.deepEqual(Object.keys(requests[offset]).sort(), [
+      "chat_template_kwargs",
+      "max_completion_tokens",
+      "messages",
+      "model",
+      "stream",
+      "tools",
+    ])
+    assert.match(
+      result,
+      /42,\["edit","find","grep","ls","read","write"\],"undefined","undefined","undefined"/,
+    )
+    assert.equal(requests[offset + 1].messages.at(-1).role, "tool")
+    assert.doesNotMatch(JSON.stringify(requests[offset]), /無法存取外部工具/)
+    assert.match(await send(401, 100, "/help"), /共用.*檔案[\s\S]*workspace[\s\S]*保留/)
+  })
+
+  test("Workspace: share files across group topics, survive reset, restart and model changes, isolate chats", async () => {
+    const id = -402
+    await restart("workspace-group")
+    await admin(id, "approve")
+    await admin(403, "approve")
+    const result = await run(
+      id,
+      2,
+      `
+      const path = "/workspace/todo.md"
+      await tools.write({path,content: "- [ ] one\\n- [ ] two"})
+      await tools.edit({path,edits:[{oldText:"[ ] one", newText:"[x] one"}]})
+      store("file", path)
+      const contents = await tools.read({path})
+      return contents.split("\\n").filter(s=>s.includes("[ ]")).length
+    `,
+      { is_topic_message: true, message_thread_id: 1 },
+    )
+    assert.match(result, /Output:\s*1$/)
+    assert.doesNotMatch(result, /one|two|todo/)
+    const inspect = `const path = load("file")
+      return [path, await tools.read({path}), JSON.parse(await tools.ls({path:"/workspace"})).entries[0].name,
+      JSON.parse(await tools.find({pattern:"**/*.md"})).entries[0].path,
+      JSON.parse(await tools.grep({query:"two"})).matches[0].path]`
+    await modelSettings(glm)
+    const same = await run(id, 3, inspect, {
+      is_topic_message: true,
+      message_thread_id: 2,
+      from: { id: 42, is_bot: false },
+    })
+    assert.match(same, /\[x\] one/)
+    assert.equal(same.match(/\/workspace\/todo.md/g)?.length, 3)
+    assert.equal(requests.at(-1).model, glm.modelId)
+    assert.match(await send(id, 4, "/reset@RiseBot"), /歸零.*保留.*workspace/)
+    await restart("workspace-group")
+    await modelSettings(gemma)
+    assert.match(await run(id, 5, inspect), /\[x\] one/)
+    assert.equal(requests.at(-1).messages.filter((m) => m.role === "user").length, 1)
+    const other = await run(
+      403,
+      6,
+      `return [load("file") ?? null,JSON.parse(await tools.ls({path:"/workspace"})).count]`,
+    )
+    assert.match(other, /\[null,0\]/)
+  })
+
+  test("Workspace: delivery retry and duplicate updates do not repeat an edit", async () => {
+    const id = 404
+    await restart("workspace-retry")
+    await admin(id, "approve")
+    await run(id, 10, 'await tools.write({path:"/workspace/retry",content:"start"})')
+    const edit = `await tools.edit({path:"/workspace/retry",edits:[{oldText:"start",newText:"start!"}]})
+      store("edits",(load("edits") ?? 0) + 1); return "done"`
+    const before = requests.length
+    rejectDelivery()
+    assert.match(await run(id, 11, edit), /done/)
+    await send(id, 11, scriptPrompt(11, edit))
+    assert.equal(requests.length, before + 2)
+    assert.match(
+      await run(id, 12, 'return [await tools.read({path:"/workspace/retry"}),load("edits")]'),
+      /\["start!",1\]/,
+    )
+  })
+
+  test("Workspace: failed scripts keep completed files but discard store writes and enforce limits", async () => {
+    const id = 405
+    await restart("workspace-limits")
+    await admin(id, "approve")
+    assert.match(
+      await run(
+        id,
+        20,
+        `await tools.write({path:"/workspace/x",content:"hi"});store("x",1);throw Error("stop")`,
+      ),
+      /Script failed/,
+    )
+    assert.match(
+      await run(id, 21, `return [await tools.read({path:"/workspace/x"}),load("x")??null]`),
+      /\["hi",null\]/,
+    )
+    assert.match(
+      await run(id, 22, `await tools.write({path:"/workspace/x",content:"a".repeat(32769)})`),
+      /Script failed/,
+    )
+    assert.match(
+      await run(
+        id,
+        23,
+        `await tools.edit({path:"/workspace/x",edits:[{oldText:"i",newText:"a".repeat(32768)}]})`,
+      ),
+      /Script failed/,
+    )
+    assert.match(
+      await run(id, 24, `return await tools.read({path:"/workspace/x"})`),
+      /Output:\s*hi$/,
+    )
+    assert.match(await run(id, 25, `store("x","x".repeat(65536))`), /Script failed/)
+    assert.match(
+      await run(id, 26, `// @options: {"timeout_ms":10000000}\nwhile (true) {}`),
+      /timed out/,
+    )
+    assert.match(
+      await run(id, 27, `for(let i=0;i<25;i++) await tools.read({path:"/workspace/x"})`),
+      /Script failed/,
+    )
+    await run(id, 28, `// @options: {"max_output_tokens":1000000}\nreturn "x".repeat(50000)`)
+    const output = requests.at(-1).messages.at(-1).content
+    assert.match(output, /truncated output/)
+    assert.ok(output.length < 9000)
+    assert.match(
+      await run(id, 33, "return new Uint8Array(35 * 1024 * 1024).length"),
+      /Script failed/,
+    )
+    assert.match(
+      await run(id, 34, 'return await tools.grep({query:"hi",limit:33})'),
+      /Script failed/,
+    )
+    const offset = requests.length
+    assert.match(await run(id, 29, "/* repeat */ return 7"), /無法取得/)
+    assert.equal(requests.length - offset, 6)
+    assert.match(await run(id, 30, "return load('x') ?? 'recovered'"), /recovered/)
+  })
+
+  test("Workspace: a model rejecting a tool result does not replay the script or change provider", async () => {
+    const id = 407
+    await restart("workspace-unsupported")
+    await admin(id, "approve")
+    const offset = requests.length
+    const result = await run(id, 31, '/* unsupported */ store("runs", (load("runs") ?? 0) + 1)')
+    assert.match(result, /無法取得/)
+    assert.deepEqual(
+      requests.slice(offset).map((r) => r.model),
+      [gemma.modelId, gemma.modelId],
+    )
+    assert.match(await run(id, 32, 'return load("runs")'), /Output:\s*1$/)
+  })
+
+  test("Workspace: legacy tools, unmarked store, symlinks and interrupted destination switch", async () => {
+    const id = 406
+    const state = "workspace-upgrade"
+    await restart(state, {}, "workspace-seed")
+    await admin(id, "approve")
+    await (await session(id)).seed()
+    await restart(state)
+    const result = await run(
+      id,
+      40,
+      `
+      const denied = []
+      for (const path of ["/other","../other","/workspace/../other","/workspace/link/todo.md"]) {
+        for (const name of ["write","edit","read","ls","find","grep"]) {
+          try {
+            const args={write:{content:"bad"},edit:{edits:[{oldText:"hidden",newText:"bad"}]},grep:{query:"hidden"},find:{pattern:"**"}}
+            const directory = ["ls","find","grep"].includes(name)
+            await tools[name]({path:directory ? path.replace("/todo.md","") : path,...args[name]})
+          } catch { denied.push(name) }
+        }
+      }
+      return denied.length
+    `,
+    )
+    assert.match(result, /Output:\s*24$/)
+    const view = await run(
+      id,
+      42,
+      `
+      const hits = JSON.parse(await tools.grep({query:"hidden"}))
+      const visible = JSON.parse(await tools.find({pattern:"**/*"}))
+      await tools.write({path:"/workspace/todo.md",content:"visible"})
+      const old = load("owner") ?? "unclaimed"
+      store("owner","A")
+      return [old,hits.count,visible.entries.map(e=>e.path)]
+    `,
+    )
+    assert.match(view, /\["unclaimed",0,/)
+    assert.doesNotMatch(view, /hidden|other|%5B/)
+    await restart(state, {}, "workspace-seed")
+    await (await session(id)).switchAndStop()
+    await restart(state)
+    assert.match(
+      await run(id, 41, `return [load("owner"), await tools.read({path:"/workspace/todo.md"})]`),
+      /\["A","visible"\]/,
+    )
+  })
+
+  test("Workspace: reset, pause and revoke between nested calls stop stale writes and replies", {
+    timeout: 20000,
+  }, async () => {
+    await restart("workspace-gate")
+    for (const [n, action] of ["reset", "pause", "revoke"].entries()) {
+      const id = 410 + n
+      await admin(id, "approve")
+      const prompt = scriptPrompt(
+        50 + n,
+        `/* hold */
+        await tools.write({path:"/workspace/x", content:"before"})
+        store("after", true)
+        await tools.write({path:"/workspace/x", content:"after"})
+        return "stale"
+      `,
+      )
+      await duringScript(
+        () => send(id, 50 + n, prompt),
+        async () => {
+          if (action === "reset") await send(id, 60 + n, "/reset")
+          else {
+            await admin(id, action)
+            await admin(id, action === "pause" ? "resume" : "approve")
+          }
+        },
+      )
+      assert.match(
+        await run(
+          id,
+          70 + n,
+          `return [await tools.read({path:"/workspace/x"}), load("after")??null]`,
+        ),
+        /\["before",null\]/,
+      )
+      assert.equal(deliveries.filter((d) => d.chat_id === id).length, 1)
+    }
+  })
+
+  test("Workspace: interrupted sandbox RPC does not replay completed writes", async () => {
+    const id = 415
+    await restart("workspace-gate")
+    await admin(id, "approve")
+    const result = await run(
+      id,
+      80,
+      `/* interrupt */
+      const path="/workspace/log"
+      const log=await tools.read({path}).catch(()=>"")
+      await tools.write({path,content:log+"!"})
+      store("end",true)
+    `,
+    )
+    assert.match(result, /Script failed/)
+    assert.match(
+      await run(id, 81, `return [await tools.read({path:"/workspace/log"}),load("end")??null]`),
+      /\["!",null\]/,
+    )
+  })
+}
