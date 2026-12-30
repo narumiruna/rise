@@ -5,12 +5,16 @@ function isWorkerUrl(url) {
   return typeof url === "string" && /^https:\/\/rise\.[a-z0-9-]+\.workers\.dev\/?$/.test(url)
 }
 
-export function deployedWorkerUrl(output) {
-  const deployment = output
+export function lastDeployment(output) {
+  return output
     .trim()
     .split("\n")
     .map((line) => JSON.parse(line))
     .findLast((entry) => entry.type === "deploy")
+}
+
+export function deployedWorkerUrl(output) {
+  const deployment = lastDeployment(output)
   const origin = deployment?.worker_name === "rise" && deployment.targets?.find(isWorkerUrl)
   if (!origin)
     throw new Error("Deployment did not report a workers.dev URL. Webhook not registered.")

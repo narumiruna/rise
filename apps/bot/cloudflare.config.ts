@@ -1,9 +1,10 @@
-import { readFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { experimental_readRawConfig } from "wrangler"
 
 // Use the same Worker definitions as Wrangler dev, type generation and tests.
-export function readWorker(mode: string | undefined) {
+export function readWorker(mode: string | undefined, root = resolve(import.meta.dirname, "../..")) {
   const file = mode === "rise-sandbox" ? "wrangler.sandbox.jsonc" : "wrangler.jsonc"
-  const config = JSON.parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"))
+  const { rawConfig: config } = experimental_readRawConfig({ config: join(root, file) })
   if (mode !== config.name) throw new Error("Expected --mode rise or --mode rise-sandbox")
   return config
 }
@@ -11,7 +12,7 @@ export function readWorker(mode: string | undefined) {
 export default function config({ mode }: { mode?: string }) {
   const source = readWorker(mode)
   const env: Record<string, unknown> = {}
-  for (const name of source.secrets.required) env[name] = { type: "secret" }
+  for (const name of source.secrets?.required ?? []) env[name] = { type: "secret" }
   if (source.ai) env[source.ai.binding] = { type: "ai" }
   for (const { name, class_name, script_name } of source.durable_objects?.bindings ?? []) {
     env[name] = {

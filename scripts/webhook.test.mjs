@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
-import { readFileSync, statSync, writeFileSync } from "node:fs"
+import { mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
-import cfConfig from "../apps/bot/cloudflare.config.ts"
+import cfConfig, { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
 import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
 
@@ -9,8 +11,8 @@ const origin = "https://rise.fixture.workers.dev"
 const url = `${origin}/telegram/TestBot`
 const secrets = { BOT_TOKEN: "mock-bot", WEBHOOK_SECRET: "mock-webhook" }
 
-function record(targets, workerName = "rise") {
-  return JSON.stringify({ type: "deploy", worker_name: workerName, targets })
+function record(targets, workerName = "rise", version = "mock-version") {
+  return JSON.stringify({ type: "deploy", worker_name: workerName, version_id: version, targets })
 }
 
 test("only the last deployment can supply the Worker URL", () => {
@@ -131,8 +133,9 @@ function deployment(t, args, fail) {
         CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
       })
       if (output) {
-        assert.equal(config, rise)
-        writeFileSync(output, record([origin]))
+        assert.ok(!args.includes("--dry-run"))
+        if (!cf) assert.equal(config, rise)
+        writeFileSync(output, record(config === rise ? [origin] : [], name))
       }
       if (config === fail) throw new Error("Deployment failed")
     },
@@ -145,6 +148,41 @@ test("deploys the sandbox first and sends secrets only to Rise", async (t) => {
   await result
   assert.deepEqual(calls, [sandbox, rise])
 })
+
+test("cf accepts comments and trailing commas, but rejects malformed JSONC", () => {
+  using directory = mkdtempDisposableSync(join(tmpdir(), "rise-config-"))
+  const file = join(directory.path, rise)
+  writeFileSync(file, '{ // Worker settings\n "name": "rise", "vars": {"TEST": "configured",}, }')
+  assert.equal(readWorker("rise", directory.path).vars.TEST, "configured")
+  writeFileSync(file, '{ "name": "rise", "vars": }')
+  assert.throws(() => readWorker("rise", directory.path))
+})
+
+for (const [worker, output] of [
+  ["rise-sandbox", record(undefined, "rise-sandbox", null)],
+  ["rise-sandbox", record([], "other")],
+  ["rise-sandbox", '{"type":"build"}'],
+  ["rise", record([origin], "rise", null)],
+]) {
+  test(`cf stops if a successful process did not confirm ${worker}: ${output}`, async (t) => {
+    const calls = telegram(t, "")
+    const result = deploy({
+      args: ["--cf", "--webhook"],
+      settings,
+      env: {},
+      run(_, flags, { env }) {
+        const name = flags[2]
+        calls.push(name)
+        if (env.WRANGLER_OUTPUT_FILE_PATH) {
+          const ok = record(name === "rise" ? [origin] : [], name)
+          writeFileSync(env.WRANGLER_OUTPUT_FILE_PATH, name === worker ? output : ok)
+        }
+      },
+    })
+    await assert.rejects(result, new RegExp(worker))
+    assert.deepEqual(calls, worker === "rise-sandbox" ? ["rise-sandbox"] : ["rise-sandbox", "rise"])
+  })
+}
 
 test("cf selects the private sandbox and public app from the shared Worker configs", () => {
   const privateWorker = cfConfig({ mode: "rise-sandbox" }).worker
