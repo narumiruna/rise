@@ -33,7 +33,7 @@ export class ChatSession extends DurableObject {
     }
     state.recent = [...state.recent.slice(-127), input.updateId]
     storage.kv.put("session", state)
-    if (action !== "stats") await storage.setAlarm(Date.now())
+    if (action !== "stats") await storage.setAlarm(Date.now() + 1)
     return state.count
   }
 
@@ -59,7 +59,9 @@ export class ChatSession extends DurableObject {
       console.error("Telegram reply failed after retries")
     }
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
-    if (this.#first()) await this.ctx.storage.setAlarm(Date.now())
+    // A fast reset can finish in the alarm's own millisecond. Reusing
+    // that timestamp can coalesce the next wake with the current one.
+    if (this.#first()) await this.ctx.storage.setAlarm(Date.now() + 1)
   }
 
   async #open() {

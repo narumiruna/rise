@@ -244,6 +244,20 @@ export function registerWorkspaceTests({
     assert.match(await run(id, 32, 'return load("runs")'), /Output:\s*1$/)
   })
 
+  test("Workspace: a same-millisecond reset wakes the next queued script", async () => {
+    const id = 408
+    await restart("workspace-clock", {}, "workspace-seed")
+    await admin(id, "approve")
+    const delay = await (await session(id)).queueReset({
+      target: { chatId: id, messageId: 35 },
+      updateId: 35,
+      model: gemma,
+      text: scriptPrompt(35, "return 42"),
+    })
+    assert.ok(delay > 0, "The next alarm needs a distinct timestamp")
+    assert.match((await delivered(id, 35)).text, /Output:\s*42$/)
+  })
+
   test("Workspace: legacy tools, unmarked store, symlinks and interrupted destination switch", async () => {
     const id = 406
     const state = "workspace-upgrade"

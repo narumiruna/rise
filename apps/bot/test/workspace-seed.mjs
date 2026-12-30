@@ -22,6 +22,25 @@ async function open(storage) {
 }
 
 export class ChatSession extends Session {
+  async queueReset(input) {
+    const { storage } = this.ctx
+    storage.sql.exec(
+      "INSERT INTO telegram_inbox (payload) VALUES (NULL), (?)",
+      JSON.stringify(input),
+    )
+    // Observe the requested deadline before workerd can clamp a past time
+    // to its own clock. The first alarm processes the reset in one tick.
+    const now = Date.now
+    const tick = now() + 250
+    Date.now = () => tick
+    try {
+      await this.alarm()
+      return (await storage.getAlarm()) - tick
+    } finally {
+      Date.now = now
+    }
+  }
+
   async seed() {
     const { storage } = this.ctx
     const root = await open(storage)
