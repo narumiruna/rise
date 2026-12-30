@@ -185,7 +185,7 @@ Rise keeps the Telegram update ID for each accepted question and reset. A retrie
 
 - At most six tool rounds per question. A script has a 10-second deadline, 10,000 QuickJS interrupt polls, 32 MiB of VM memory and 24 nested calls. Script options can lower the deadline or output budget, not raise them.
 - Each file and each nested result is limited to 32 KiB. Paths are limited to 512 characters. Request up to 32 `grep` matches per page. A call accepts up to 64 KiB of JSON arguments. The saved JSON store is limited to 64 KiB per workspace.
-- Script output is text only. The script result, including store writes, is limited to 128 KiB. Rise limits text output to an estimated 2,048 tokens and caps the tool response at 16 KiB. Use smaller files or return a summary if output is cut.
+- Script output is text only. The script result, including store writes, is limited to 128 KiB. Rise limits text output to an estimated 2,048 tokens. Pi caps tool content at 16 KiB before it appends any diagnostics. Use smaller files or return a summary if output is cut.
 - Tool rounds can add model requests. Both Workers share the account's quotas. Sandbox requests, time waiting for tools, SQLite operations and retained data can incur charges. These limits are not a spending cap. Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) for your plan.
 
 ### Provider Compatibility

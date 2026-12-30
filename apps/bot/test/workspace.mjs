@@ -17,23 +17,23 @@ export function scriptResponse(body, completion) {
   const prompt = body.messages.findLast((m) => m.role === "user")?.content
   const code = scripts.get(prompt)
   if (!code) return
-  if (last.role === "tool" && code.startsWith("/* unsupported */"))
+  if (last.role === "tool" && typeof code === "string" && code.startsWith("/* unsupported */"))
     return new Response("unsupported tool result", { status: 400 })
-  if (last.role === "tool" && !code.startsWith("/* repeat */")) return completion(last.content)
-  const call = {
-    index: 0,
+  if (last.role === "tool" && !(typeof code === "string" && code.startsWith("/* repeat */")))
+    return completion(last.content)
+  const calls = typeof code === "string" ? [{ id: `call_${body.messages.length}`, code }] : code
+  const tool_calls = calls.map(({ id, code }, index) => ({
+    index,
     type: "function",
-    id: `call_${body.messages.length}`,
+    id,
     function: { name: "codemode", arguments: JSON.stringify({ code }) },
-  }
+  }))
   const chunk = (delta, finish_reason = null) =>
     `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`
   return new Response(
-    [
-      chunk({ role: "assistant", tool_calls: [call] }),
-      chunk({}, "tool_calls"),
-      "data: [DONE]\n\n",
-    ].join(""),
+    [chunk({ role: "assistant", tool_calls }), chunk({}, "tool_calls"), "data: [DONE]\n\n"].join(
+      "",
+    ),
     { headers: { "Content-Type": "text/event-stream" } },
   )
 }
@@ -108,6 +108,37 @@ export function registerWorkspaceTests({
     assert.match(await send(401, 100, "/help"), /共用.*檔案[\s\S]*workspace[\s\S]*保留/)
   })
 
+  test("Workspace: discovery describes the available text tools and limits", async () => {
+    const id = 443
+    await restart("workspace-api")
+    await admin(id, "approve")
+    const result = await run(id, 250, 'return await api("read", "grep")')
+    assert.match(result, /32 KiB/)
+    assert.doesNotMatch(result, /256 ?KB|PDF|image|regex|regular expression/i)
+    assert.match(result, /literal/i)
+    const description = requests.at(-1).tools[0].function.description
+    assert.doesNotMatch(description, /image\(|commands and the network/)
+    assert.match(description, /api\(/)
+  })
+
+  test("Workspace: ambiguous tool call IDs cannot repeat a script", async () => {
+    const id = 444
+    await restart("workspace-call-ids")
+    await admin(id, "approve")
+    for (const [i, ids] of [
+      [undefined, undefined],
+      ["same", "same"],
+      ["a", "b"],
+    ].entries()) {
+      await run(id, 251 + i * 2, [
+        { id: ids[0], code: 'store("first",(load("first")??0)+1)' },
+        { id: ids[1], code: 'store("second",(load("second")??0)+1)' },
+      ])
+      const result = await run(id, 252 + i * 2, 'return [load("first")??0,load("second")??0]')
+      assert.match(result, i === 2 ? /\[1,1\]/ : /\[0,0\]/)
+    }
+  })
+
   test("Workspace: share files across group topics, survive reset, restart and model changes, isolate chats", async () => {
     const id = -402
     await restart("workspace-group")
@@ -170,6 +201,30 @@ export function registerWorkspaceTests({
       await run(id, 12, 'return [await tools.read({path:"/workspace/retry"}),load("edits")]'),
       /\["start!",1\]/,
     )
+  })
+
+  test("Workspace: import queued IDs outside the legacy window on upgrade and re-upgrade", async () => {
+    const state = "workspace-inbox-import"
+    const id = 445
+    await restart(state, {}, "workspace-seed")
+    await (await access()).seedApproval(id, false)
+    for (const n of [260, 270]) {
+      const text = scriptPrompt(n, 'await tools.write({path:"/workspace/discarded",content:"bad"})')
+      await (await session(id)).queueLegacy({
+        updateId: n,
+        target: { chatId: id, messageId: n },
+        model: gemma,
+        text,
+      })
+      await restart(state)
+      await send(id, n + 1, "/reset")
+      await send(id, n, text)
+      assert.match(
+        await run(id, n + 2, 'return JSON.parse(await tools.ls({path:"/workspace"})).count'),
+        /Output:\s*0$/,
+      )
+      await restart(state, {}, "workspace-seed")
+    }
   })
 
   test("Workspace: delayed redelivery cannot revive an edit discarded by reset", async () => {
@@ -266,6 +321,11 @@ export function registerWorkspaceTests({
     const output = requests.at(-1).messages.at(-1).content
     assert.match(output, /truncated output/)
     assert.ok(output.length < 9000)
+    await run(id, 248, 'return "字".repeat(5440)+"\\n"+"字".repeat(100)')
+    const multibyte = requests.at(-1).messages.at(-1).content
+    const [content, diagnostics] = multibyte.split("<harness>")
+    assert.ok(Buffer.byteLength(content) <= 16 * 1024)
+    assert.match(diagnostics, /truncat/i)
     assert.match(
       await run(id, 33, "return new Uint8Array(35 * 1024 * 1024).length"),
       /Script failed/,

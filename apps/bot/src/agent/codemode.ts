@@ -5,7 +5,12 @@ import {
   RemoteCodemodeSandbox,
 } from "@earendil-works/pi-codemode/portable"
 import { parseCodemodeSource } from "@earendil-works/pi-codemode/source"
-import { createRegistry, type ToolRegistration } from "@earendil-works/pi-durable"
+import {
+  AssistantEntry,
+  createRegistry,
+  type ToolRegistration,
+  type ToolTaskInput,
+} from "@earendil-works/pi-durable"
 import {
   type CodemodeToolInput,
   createCodemodeExtension,
@@ -76,11 +81,29 @@ export function sessionTools(ctx: DurableObjectState, env: Env) {
   if (original?.name !== "codemode") throw new Error("Missing codemode tool")
   const codemode: ToolRegistration = {
     ...original,
+    description:
+      "Run the body of an async JavaScript function in a sandbox. Use return await api('read', 'grep') for tool signatures. Call await tools.<name>(args) on text files in /workspace (32 KiB each). Return a value or use text() for text output only. Use store(key, value) and load(key) for small JSON values. No network, shell, Node.js or browser APIs. Up to 24 calls, 10 seconds and 2048 output tokens per script.",
     outputLimits: { maxBytes: 16 * 1024 },
     executionMode: "sequential",
     async execute(args, api, context) {
       const job = current
       if (!job || !(await job.permitted()) || current !== job) throw new Error("Access denied")
+      // Pi resolves each task by the first matching ID in its assistant
+      // entry. Validate the entire round before any script can write.
+      const valid = await api.commit(async (tx) => {
+        const input = (await tx.task(api.taskId))?.input as ToolTaskInput | undefined
+        if (input?.kind !== "model") return false
+        const entry = await tx.entry(AssistantEntry, input.assistant)
+        const message = entry?.model?.[0]
+        if (message?.role !== "assistant") return false
+        const ids = message.content.filter((p) => p.type === "toolCall").map((p) => p.id)
+        return (
+          ids.every((id) => id.trim()) &&
+          new Set(ids).size === ids.length &&
+          ids.includes(api.callId)
+        )
+      }, context)
+      if (!valid) throw new Error("Tool calls require unique, nonempty IDs")
       // Pi persists this deadline so a replay cannot restart the clock.
       const { code, options } = parseCodemodeSource((args as CodemodeToolInput).code)
       const limits = {

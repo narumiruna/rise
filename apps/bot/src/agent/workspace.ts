@@ -49,6 +49,7 @@ export async function selectStore(root: Conversation, destination: string) {
 const names = new Set(["read", "write", "edit", "ls", "find", "grep"])
 const root = "/workspace"
 const maxBytes = 32 * 1024
+const limits = { root, read: { maxBytes }, write: { maxBytes }, edit: { maxBytes } }
 
 export type WorkspaceJob = {
   destination: string
@@ -91,13 +92,7 @@ function scopedTools(workspace: Workspace, destination: string) {
       return (await fs.grep(pattern, physical(path), options)).map(visible)
     },
   }
-  const tools = createPiTools({
-    workspace: { fs: files },
-    root,
-    read: { maxBytes },
-    write: { maxBytes },
-    edit: { maxBytes },
-  })
+  const tools = createPiTools({ workspace: { fs: files }, ...limits })
   return { destination, directory, execute: tools.execute }
 }
 
@@ -106,14 +101,29 @@ export function workspaceTools(
   current: () => WorkspaceJob | undefined,
 ) {
   const workspace = new Workspace({ storage })
-  const { tools } = createPiTools({ workspace })
+  const { tools } = createPiTools({ workspace, ...limits })
+  for (const tool of tools) {
+    if (tool.name === "read")
+      tool.description =
+        "Read a workspace text file, up to 2000 lines or 32 KiB. Use the returned continuation to read more."
+    if (tool.name === "grep") {
+      tool.description =
+        "Search workspace files for literal text. Return at most 32 matches per page."
+      const fields = tool.parameters.properties
+      if (fields) {
+        delete fields.regex
+        fields.query = { type: "string", description: "Literal text to search for." }
+        fields.limit = { type: "integer", minimum: 1, maximum: 32 }
+      }
+    }
+  }
   let cached: ReturnType<typeof scopedTools> | undefined
   return tools
     .filter(({ name }) => names.has(name))
     .map(
       ({ name, description, parameters }): ToolRegistration => ({
         name,
-        description: name === "grep" ? "Search workspace files for literal text." : description,
+        description,
         parameters,
         callers: ["tools"],
         replay: "unsafe",

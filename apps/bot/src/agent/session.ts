@@ -17,13 +17,17 @@ export class ChatSession extends DurableObject {
       "CREATE TABLE IF NOT EXISTS telegram_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT)",
     )
     sql.exec("CREATE TABLE IF NOT EXISTS telegram_receipts (update_id INTEGER PRIMARY KEY)")
-    // Import the previous Worker's deduplication window on upgrade.
+    // Also import on re-upgrade. A pending edit can be older than the
+    // previous Worker's 128 recent IDs, and /reset can discard its payload.
     const state = kv.get<State>("session")
-    if (state && !sql.exec("SELECT 1 FROM telegram_receipts LIMIT 1").toArray().length)
+    if (state)
       sql.exec(
         "INSERT OR IGNORE INTO telegram_receipts SELECT value FROM json_each(?)",
         JSON.stringify(state.recent),
       )
+    sql.exec(`INSERT OR IGNORE INTO telegram_receipts
+      SELECT json_extract(payload, '$.updateId') FROM telegram_inbox
+      WHERE json_valid(payload) AND json_type(payload, '$.updateId') = 'integer'`)
   }
 
   async accept(input: Input, action: "message" | "stats" | "reset") {
