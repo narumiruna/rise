@@ -121,6 +121,59 @@ export function registerWorkspaceTests({
     assert.match(description, /api\(/)
   })
 
+  test("Workspace: large read and search pages keep their continuation fields", async () => {
+    const id = 446
+    await restart("workspace-pages")
+    await admin(id, "approve")
+    assert.match(
+      await run(
+        id,
+        280,
+        `
+      const path="/workspace/pages"
+      const content="123456789012345\\n".repeat(2000)+"x"
+      await tools.write({path,content})
+      const page=JSON.parse(await tools.read({path}))
+      const rest=JSON.parse(await tools.read({path,offset:page.nextOffset,byteOffset:page.nextByteOffset}))
+      return page.content+"\\n"+rest.content === content
+    `,
+      ),
+      /Output:\s*true$/,
+    )
+    assert.match(
+      await run(
+        id,
+        281,
+        `
+      const path="/workspace/search"
+      await tools.write({path,content:("word"+"a".repeat(1018)+"\\n").repeat(32)})
+      const page=JSON.parse(await tools.grep({path,query:"word"}))
+      const rest=JSON.parse(await tools.grep({path,query:"word",offset:page.nextOffset}))
+      return [page.nextOffset === page.count, page.count+rest.count]
+    `,
+      ),
+      /\[true,32\]/,
+    )
+  })
+
+  test("Workspace: accepted relative paths can be read by their absolute find result", async () => {
+    const id = 447
+    await restart("workspace-paths")
+    await admin(id, "approve")
+    const result = await run(
+      id,
+      282,
+      `
+      const path=("a".repeat(99)+"/").repeat(5)+"x"
+      const rejected=await tools.write({path:path+"yz",content:"bad"}).then(()=>false,()=>true)
+      await tools.write({path,content:"ok"})
+      const match=JSON.parse(await tools.find({pattern:"**/x"})).entries[0].path
+      return [rejected,match.length,await tools.read({path:match})]
+    `,
+    )
+    assert.match(result, /\[true,512,"ok"\]/)
+  })
+
   test("Workspace: ambiguous tool call IDs cannot repeat a script", async () => {
     const id = 444
     await restart("workspace-call-ids")
@@ -225,6 +278,27 @@ export function registerWorkspaceTests({
       )
       await restart(state, {}, "workspace-seed")
     }
+  })
+
+  test("Workspace: re-upgrade drops unversioned jobs without proof of continuous approval", async () => {
+    const state = "workspace-rollback-grant"
+    const id = 448
+    await restart(state)
+    await admin(id, "approve")
+    await run(id, 283, 'await tools.write({path:"/workspace/x",content:"kept"})')
+    await restart(state, {}, "workspace-seed")
+    await (await session(id)).queueLegacy({
+      updateId: 284,
+      target: { chatId: id, messageId: 284 },
+      model: gemma,
+      text: scriptPrompt(284, 'await tools.write({path:"/workspace/x",content:"stale"})'),
+    })
+    await restart(state)
+    assert.match(
+      await run(id, 285, 'return await tools.read({path:"/workspace/x"})'),
+      /Output:\s*kept$/,
+    )
+    assert.equal(deliveries.filter((d) => d.chat_id === id).length, 2)
   })
 
   test("Workspace: delayed redelivery cannot revive an edit discarded by reset", async () => {

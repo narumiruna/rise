@@ -1,5 +1,9 @@
 import { Workspace } from "@cloudflare/computer"
-import { type CreatePiToolsOptions, createPiTools } from "@cloudflare/computer/tools/pi-ai"
+import {
+  type CreatePiToolsOptions,
+  type CreatePiToolsResult,
+  createPiTools,
+} from "@cloudflare/computer/tools/pi-ai"
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
 import { copyJson } from "@earendil-works/chord/json"
 import {
@@ -62,7 +66,8 @@ function scopedTools(workspace: Workspace, destination: string) {
   const fs = workspace.fs
   const directory = `/rise-${encodeURIComponent(destination)}`
   function physical(path: string) {
-    if (path !== root && !path.startsWith(`${root}/`)) throw new Error("Invalid path")
+    if (path.length > 512 || (path !== root && !path.startsWith(`${root}/`)))
+      throw new Error("Invalid path")
     return directory + path.slice(root.length)
   }
   function visible<T extends { path: string }>(entry: T) {
@@ -96,6 +101,43 @@ function scopedTools(workspace: Workspace, destination: string) {
   return { destination, directory, execute: tools.execute }
 }
 
+// Pi truncates text after serialization, which would break a JSON page.
+// Ask for fewer rows instead. Never retry a write or edit.
+async function boundedResult(
+  execute: CreatePiToolsResult["execute"],
+  name: string,
+  id: string,
+  input: JsonObject,
+  abortSignal?: AbortSignal,
+) {
+  const mutating = name === "write" || name === "edit"
+  let args = name === "grep" ? { limit: 32, ...input } : input
+  for (;;) {
+    abortSignal?.throwIfAborted()
+    const result = await execute({ name, id, arguments: args }, { abortSignal })
+    if (result.isError) return
+    const bytes = result.content.reduce(
+      (total, item) =>
+        total + (item.type === "text" ? new TextEncoder().encode(item.text).length : Infinity),
+      0,
+    )
+    if (bytes <= maxBytes) return { output: result.content }
+    if (mutating)
+      return {
+        output: [
+          { type: "text" as const, text: `${name} succeeded; result too large to display.` },
+        ],
+      }
+    const defaultLimit = name === "read" ? 2000 : 200
+    const count = Math.min(
+      typeof args.limit === "number" ? args.limit : defaultLimit,
+      name === "read" ? 2000 : 1000,
+    )
+    if (count <= 1 || !Number.isFinite(bytes)) return
+    args = { ...args, limit: Math.floor(count / 2) }
+  }
+}
+
 export function workspaceTools(
   storage: DurableObjectStorage,
   current: () => WorkspaceJob | undefined,
@@ -127,7 +169,7 @@ export function workspaceTools(
         parameters,
         callers: ["tools"],
         replay: "unsafe",
-        outputLimits: { maxBytes },
+        outputLimits: { maxBytes, maxLines: maxBytes },
         async execute(args, api, { abortSignal }) {
           const job = current()
           if (!job || !(await job.permitted()) || job !== current())
@@ -143,16 +185,11 @@ export function workspaceTools(
           // Limit matches before the search constructs or serializes a page.
           if (name === "grep" && typeof input.limit === "number" && input.limit > 32)
             throw new Error("Request up to 32 matches per page")
-          const parameters = name === "grep" ? { limit: 32, ...input } : input
           try {
             await workspace.fs.mkdir(directory, { recursive: true })
             if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
-            abortSignal?.throwIfAborted()
-            const result = await execute(
-              { name, id: api.callId, arguments: parameters },
-              { abortSignal },
-            )
-            if (!result.isError) return { output: result.content }
+            const result = await boundedResult(execute, name, api.callId, input, abortSignal)
+            if (result) return result
           } catch {
             abortSignal?.throwIfAborted()
           }
