@@ -10,8 +10,10 @@ import {
   type Conversation,
   defineDoc,
   defineDocFamily,
+  hook,
   type JsonObject,
   type ToolRegistration,
+  ToolTask,
 } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 
@@ -138,13 +140,15 @@ async function boundedResult(
   }
 }
 
-export function workspaceTools(
+export function workspaceExtension(
   storage: DurableObjectStorage,
   current: () => WorkspaceJob | undefined,
 ) {
   const workspace = new Workspace({ storage })
-  const { tools } = createPiTools({ workspace, ...limits })
-  for (const tool of tools) {
+  const declarations = createPiTools({ workspace, ...limits }).tools.filter(({ name }) =>
+    names.has(name),
+  )
+  for (const tool of declarations) {
     if (tool.name === "read")
       tool.description =
         "Read a workspace text file, up to 2000 lines or 32 KiB. Use the returned continuation to read more."
@@ -160,42 +164,61 @@ export function workspaceTools(
     }
   }
   let cached: ReturnType<typeof scopedTools> | undefined
-  return tools
-    .filter(({ name }) => names.has(name))
-    .map(
-      ({ name, description, parameters }): ToolRegistration => ({
-        name,
-        description,
-        parameters,
-        callers: ["tools"],
-        replay: "unsafe",
-        outputLimits: { maxBytes, maxLines: maxBytes },
-        async execute(args, api, { abortSignal }) {
-          const job = current()
-          if (!job || !(await job.permitted()) || job !== current())
-            throw new Error("Access denied")
+  const tools = declarations.map(
+    ({ name, description, parameters }): ToolRegistration => ({
+      name,
+      description,
+      parameters,
+      callers: ["tools"],
+      replay: "unsafe",
+      outputLimits: { maxBytes, maxLines: maxBytes },
+      async execute(args, api, { abortSignal }) {
+        const job = current()
+        if (!job || !(await job.permitted()) || job !== current()) throw new Error("Access denied")
+        abortSignal?.throwIfAborted()
+        if (cached?.destination !== job.destination)
+          cached = scopedTools(workspace, job.destination)
+        const { directory, execute } = cached
+        const input = args as JsonObject
+        const { path } = input
+        if (typeof path === "string" && (path.length > 512 || path.split("/").includes("..")))
+          throw new Error("Use a path under /workspace")
+        // Limit matches before the search constructs or serializes a page.
+        if (name === "grep" && typeof input.limit === "number" && input.limit > 32)
+          throw new Error("Request up to 32 matches per page")
+        try {
+          await workspace.fs.mkdir(directory, { recursive: true })
+          if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
+          const result = await boundedResult(execute, name, api.callId, input, abortSignal)
+          if (result) return result
+        } catch {
           abortSignal?.throwIfAborted()
-          if (cached?.destination !== job.destination)
-            cached = scopedTools(workspace, job.destination)
-          const { directory, execute } = cached
-          const input = args as JsonObject
-          const { path } = input
-          if (typeof path === "string" && (path.length > 512 || path.split("/").includes("..")))
-            throw new Error("Use a path under /workspace")
-          // Limit matches before the search constructs or serializes a page.
-          if (name === "grep" && typeof input.limit === "number" && input.limit > 32)
-            throw new Error("Request up to 32 matches per page")
-          try {
-            await workspace.fs.mkdir(directory, { recursive: true })
-            if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
-            const result = await boundedResult(execute, name, api.callId, input, abortSignal)
-            if (result) return result
-          } catch {
-            abortSignal?.throwIfAborted()
-          }
-          // The filesystem's raw errors can contain physical paths.
-          return { isError: true, output: [{ type: "text", text: `${name} failed in /workspace` }] }
-        },
-      }),
-    )
+        }
+        // The filesystem's raw errors can contain physical paths.
+        return { isError: true, output: [{ type: "text", text: `${name} failed in /workspace` }] }
+      },
+    }),
+  )
+  // Pi validates before execute(). Its default error includes the full
+  // arguments, which may be text just read from a file.
+  const validation = hook(ToolTask, {
+    afterTool(call, result) {
+      if (!call.parent || !result.diagnostics?.some((d) => d.code === "invalid_arguments")) return
+      const tool = declarations.find((t) => t.name === call.name)
+      if (!tool) return
+      const missing = tool.parameters.required?.filter((key) => !Object.hasOwn(call.arguments, key))
+      const hint = missing?.length ? `missing ${missing.join(", ")}` : `see api("${tool.name}")`
+      return {
+        isError: true,
+        diagnostics: [
+          {
+            severity: "error",
+            code: "invalid_arguments",
+            message: `Invalid ${tool.name} arguments: ${hint}`,
+          },
+        ],
+      }
+    },
+  })
+  return { name: "workspace", tools, hooks: [validation] }
 }

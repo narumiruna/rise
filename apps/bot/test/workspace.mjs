@@ -334,6 +334,44 @@ export function registerWorkspaceTests({
     assert.equal(deliveries.filter((d) => d.chat_id === id).length, 2)
   })
 
+  test("Workspace: invalid nested arguments do not send file contents to the model", async () => {
+    const id = 449
+    await restart("workspace-validation")
+    await admin(id, "approve")
+    await run(
+      id,
+      286,
+      'await tools.write({path:"/workspace/private",content:"private-marker".repeat(1000)})',
+    )
+    await send(id, 287, "/reset")
+    const offset = requests.length
+    const reply = await run(
+      id,
+      288,
+      `
+      const content = await tools.read({path:"/workspace/private"})
+      await tools.write({content})
+    `,
+    )
+    assert.ok(
+      !JSON.stringify(requests.slice(offset)).includes("private-marker"),
+      "Provider received nested argument values",
+    )
+    assert.doesNotMatch(reply, /private-marker/)
+    assert.match(reply, /Script failed.*write.*path/s)
+    const wrongType = await run(
+      id,
+      289,
+      `
+      const path="/workspace/private"
+      const edits=await tools.read({path})
+      return tools.edit({path,edits}).catch(e=>e.message)
+    `,
+    )
+    assert.match(wrongType, /Invalid edit arguments/)
+    assert.ok(!JSON.stringify(requests.slice(offset)).includes("private-marker"))
+  })
+
   test("Workspace: no image output or related store writes reach the model", async () => {
     const id = 441
     await restart("workspace-images")

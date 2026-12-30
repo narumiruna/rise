@@ -15,7 +15,7 @@ import {
   type CodemodeToolInput,
   createCodemodeExtension,
 } from "@earendil-works/pi-durable/codemode"
-import { type WorkspaceJob, workspaceTools } from "./workspace"
+import { type WorkspaceJob, workspaceExtension } from "./workspace"
 
 const size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength
 
@@ -117,14 +117,14 @@ export function sessionTools(ctx: DurableObjectState, env: Env) {
       )
     },
   }
-  const tools = workspaceTools(ctx.storage, () => current)
+  const workspace = workspaceExtension(ctx.storage, () => current)
   const registry = createRegistry()
   registry.install({ ...extension, tools: [codemode] })
-  registry.install({ name: "workspace", tools })
+  registry.install(workspace)
   return {
     registry,
     agent: {
-      tools: [codemode, ...tools],
+      tools: [codemode, ...workspace.tools],
       modelTools: [codemode],
       maxTurns: 6,
       instructions:
