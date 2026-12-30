@@ -111,9 +111,24 @@ function deployment(t, args, fail) {
     env: { ...settings, CLOUDFLARE_ACCOUNT_ID: "mock-account" },
     run(command, flags, { env, cwd }) {
       const cf = args.includes("--cf")
+      const { WRANGLER_OUTPUT_FILE_PATH: output, ...variables } = env
+      assert.deepEqual(variables, {
+        CLOUDFLARE_ACCOUNT_ID: "mock-account",
+        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
+      })
+      if (command === "npm") {
+        assert.ok(cf)
+        assert.deepEqual(calls, [])
+        assert.deepEqual(flags, ["run", "build:web"])
+        assert.equal(cwd, undefined)
+        assert.equal(output, undefined)
+        calls.push("build:web")
+        if (fail === "build:web") throw new Error("Deployment failed")
+        return
+      }
       assert.equal(command, cf ? "cf" : "wrangler")
       assert.equal(cwd, cf ? "apps/bot" : undefined)
-      const config = calls.length === 0 ? sandbox : rise
+      const config = calls.includes(sandbox) ? rise : sandbox
       const name = config === sandbox ? "rise-sandbox" : "rise"
       calls.push(config)
       const expected = cf
@@ -127,11 +142,6 @@ function deployment(t, args, fail) {
         assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), settings)
       }
       assert.deepEqual(flags, expected)
-      const { WRANGLER_OUTPUT_FILE_PATH: output, ...variables } = env
-      assert.deepEqual(variables, {
-        CLOUDFLARE_ACCOUNT_ID: "mock-account",
-        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
-      })
       if (output) {
         assert.ok(!args.includes("--dry-run"))
         if (!cf) assert.equal(config, rise)
@@ -170,7 +180,8 @@ for (const [worker, output] of [
       args: ["--cf", "--webhook"],
       settings,
       env: {},
-      run(_, flags, { env }) {
+      run(command, flags, { env }) {
+        if (command === "npm") return
         const name = flags[2]
         calls.push(name)
         if (env.WRANGLER_OUTPUT_FILE_PATH) {
@@ -207,23 +218,24 @@ test("cf selects the private sandbox and public app from the shared Worker confi
 
 for (const cli of ["cf", "wrangler"]) {
   const args = cli === "cf" ? ["--cf", "--webhook"] : ["--webhook"]
+  const steps = cli === "cf" ? ["build:web", sandbox, rise] : [sandbox, rise]
   test(`${cli}: dry-runs both Workers without contacting Telegram even with --webhook`, async (t) => {
     const { calls, result } = deployment(t, [...args, "--dry-run"])
     await result
-    assert.deepEqual(calls, [sandbox, rise])
+    assert.deepEqual(calls, steps)
   })
 
-  for (const config of [sandbox, rise]) {
-    test(`${cli}: stops before registration if ${config} fails`, async (t) => {
-      const { calls, result } = deployment(t, args, config)
+  for (const [index, step] of steps.entries()) {
+    test(`${cli}: stops before registration if ${step} fails`, async (t) => {
+      const { calls, result } = deployment(t, args, step)
       await assert.rejects(result, /Deployment failed/)
-      assert.deepEqual(calls, config === sandbox ? [sandbox] : [sandbox, rise])
+      assert.deepEqual(calls, steps.slice(0, index + 1))
     })
   }
 
   test(`${cli}: --webhook registers the Rise URL only after both deployments succeed`, async (t) => {
     const { calls, result } = deployment(t, args)
     await result
-    assert.deepEqual(calls, [sandbox, rise, ...registration])
+    assert.deepEqual(calls, [...steps, ...registration])
   })
 }

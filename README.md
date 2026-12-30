@@ -79,7 +79,7 @@ just deploy --dry-run
 just deploy
 ```
 
-`just deploy` runs `cf deploy` in `apps/bot` for `rise-sandbox` and then `rise`, using the same Worker settings as the npm commands. If `cf` does not report a new version for a Worker, the command stops. It registers and verifies the webhook only after both deployments succeed. To retry registration alone, run `just webhook https://rise.your-subdomain.workers.dev` with your actual URL.
+`just deploy` builds the admin page first. It then runs `cf deploy` in `apps/bot` for `rise-sandbox` and then `rise`, using the same Worker settings as the npm commands. If `cf` does not report a new version for a Worker, the command stops. It registers and verifies the webhook only after both deployments succeed. To retry registration alone, run `just webhook https://rise.your-subdomain.workers.dev` with your actual URL.
 
 ### Verification
 

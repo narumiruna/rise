@@ -61,6 +61,8 @@ export async function deploy({ args, settings, env, run }) {
     return report
   }
 
+  // cf checks the assets directory before Wrangler's custom build hook runs.
+  if (values.cf) run("npm", ["run", "build:web"], { stdio: "inherit", env: deployEnv })
   deployWorker("rise-sandbox", "wrangler.sandbox.jsonc")
 
   const file = join(directory.path, "secrets.json")
