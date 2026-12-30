@@ -1,5 +1,11 @@
 import type { ToolRegistration } from "@earendil-works/pi-durable"
-import { McpOutcomeUnknown, type McpRecover, type McpTarget, runMcp } from "../mcp-client"
+import {
+  McpCatalogLimit,
+  McpOutcomeUnknown,
+  type McpRecover,
+  type McpTarget,
+  runMcp,
+} from "../mcp-client"
 import type { WorkspaceJob } from "./workspace"
 
 export type McpJob = WorkspaceJob & {
@@ -62,7 +68,9 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
           const text =
             error instanceof McpOutcomeUnknown
               ? "MCP outcome unknown. Do not repeat the call."
-              : "MCP operation unavailable"
+              : error instanceof McpCatalogLimit
+                ? "MCP catalog exceeds the tool or request limit"
+                : "MCP operation unavailable"
           return { isError: true, output: [{ type: "text", text }] }
         }
       },

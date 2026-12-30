@@ -2,7 +2,13 @@ import type { McpConnection, McpDiscovery, McpServer, McpSettings } from "@narum
 import { z } from "zod"
 import { approvedEndpoint, approvedOrigins } from "../agent/custom"
 import type { ModelEnv, Snapshot } from "../agent/models"
-import { discoverMcp, McpChallenge, type McpRecover, type McpTarget } from "../mcp-client"
+import {
+  discoverMcp,
+  McpCatalogLimit,
+  McpChallenge,
+  type McpRecover,
+  type McpTarget,
+} from "../mcp-client"
 import { json } from "./json"
 import { type AdminRequest, type Grant, McpLogin } from "./mcp-login"
 import { check, McpFailure } from "./mcp-oauth"
@@ -155,6 +161,7 @@ export class McpServers {
       return json(this.#replace(data.id, server))
     } catch (error) {
       if (error instanceof McpFailure) return json({ error: error.code }, error.status)
+      if (error instanceof McpCatalogLimit) return json({ error: "limit" }, 502)
       if (error instanceof McpChallenge) return json({ error: "authentication" }, 502)
       return json(
         { error: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "upstream" },
@@ -171,10 +178,10 @@ export class McpServers {
         (s) => this.#approved(s.endpoint) && this.#find(s.id)?.revision === s.revision,
       )
     if (route === "/oauth/cancel") {
-      const { data } = ticket.safeParse(body)
+      const { data } = z.union([ticket, z.strictObject({ cancel: z.uuid() })]).safeParse(body)
       check(data, "invalid", 400)
-      const flow = this.#login.draft(admin, data.draft)
-      this.#login.clear(flow.id)
+      if ("cancel" in data) this.#login.cancel(admin, data.cancel)
+      else this.#login.clear(this.#login.draft(admin, data.draft).id)
       return { ok: true }
     }
     if (route === "/oauth/disconnect") {
@@ -304,10 +311,17 @@ export class McpServers {
   async #recover(
     server: Stored,
     allowed: () => boolean,
-    ...[rejected, status, retry]: Parameters<McpRecover>
+    ...[rejected, status, retry, requestedScope]: Parameters<McpRecover>
   ) {
     if (!server.grant || !allowed()) return
-    return this.#login.token(server, server.grant, allowed, rejected, status === 401 && retry)
+    return this.#login.token(
+      server,
+      server.grant,
+      allowed,
+      rejected,
+      status === 401 && retry,
+      requestedScope,
+    )
   }
 
   #available(server: Stored) {

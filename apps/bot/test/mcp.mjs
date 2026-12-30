@@ -83,6 +83,8 @@ export async function mcpOutbound(request) {
   const { query } = params.arguments
   const text = (value) => ({ type: "text", text: value })
   switch (query) {
+    case "falsy":
+      return reply({ content: [], structuredContent: remote.structured })
     case "structured":
       return reply({ content: [], structuredContent: { page: 7, tags: ["api", "docs"] } })
     case "binary":
@@ -406,6 +408,8 @@ export function registerMcpTests({
     for (const tools of [
       [{ name: "private upstream" }],
       [{ ...lookup, name: "bad name" }],
+      [{ ...lookup, description: { unexpected: true } }],
+      [{ ...lookup, description: 12 }],
       [lookup, lookup],
       [{ ...lookup, description: "x".repeat(256 * 1024) }],
     ]) {
@@ -421,6 +425,37 @@ export function registerMcpTests({
     remote.pages.push([lookup])
     await discover(connection, 502)
     assert.equal(await server(), undefined)
+  })
+
+  test("MCP: reserve one request to dispatch after listing a paginated catalog", async () => {
+    await setup("mcp-pages", origins)
+    await admin(chat, "approve")
+    remote.pages = [
+      [lookup],
+      ...Array.from({ length: 4 }, (_, i) => [{ ...lookup, name: `extra${i}` }]),
+    ]
+    const [saved] = (await change(save)).servers
+    remote.log.length = 0
+    assert.match(await run(chat, 686, `return await ${call("valid")}`), /Page for valid/)
+    assert.equal(remote.log.length, 8)
+    remote.pages.push([purge])
+    assert.equal((await discover({ ...connection, revision: saved.revision }, 502)).error, "limit")
+    await change({ ...save, revision: saved.revision }, 502)
+    const result = await run(chat, 687, `return await ${call("no room")}`)
+    assert.match(result, /catalog.*limit/i)
+    assert.doesNotMatch(result, /unknown/i)
+    assert.equal(calls().length, 1)
+  })
+
+  test("MCP: retain falsy JSON values from stateless tools", async () => {
+    await setup("mcp-falsy", origins)
+    await admin(chat, "approve")
+    await change({ ...save, endpoint: `${origin}/stateless` })
+    for (const [i, value] of [false, 0, null, ""].entries()) {
+      remote.structured = value
+      const result = await run(chat, 680 + i, `return {value:JSON.parse(await ${call("falsy")})}`)
+      assert.deepEqual(output(result), { value })
+    }
   })
 
   test("MCP: a stalled list times out without saving the server", { timeout: 15000 }, async () => {

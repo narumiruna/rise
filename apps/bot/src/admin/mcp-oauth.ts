@@ -150,8 +150,13 @@ export async function discoverIssuer(
   return info
 }
 
-export async function proposal(info: Issuer, prior?: Credentials, registeredId?: string) {
-  const { metadata, resource, redirectUrl, scope } = info
+export async function proposal(
+  info: Issuer,
+  prior?: Credentials,
+  registeredId?: string,
+  requestedScope?: string,
+) {
+  const { metadata, resource, redirectUrl } = info
   const client =
     prior &&
     prior.resource === resource &&
@@ -163,9 +168,18 @@ export async function proposal(info: Issuer, prior?: Credentials, registeredId?:
       : registeredId
         ? { client_id: registeredId }
         : undefined
+  // A challenge can change the consent proposal, never the live grant or a refresh.
+  if (prior && client === prior.clientInformation && requestedScope) {
+    const scopes = [info.scope, prior.scope, requestedScope]
+      .flatMap((s) => s.split(" "))
+      .filter(Boolean)
+    const scope = [...new Set(scopes)].join(" ")
+    check(scope.length <= 2048, "limit")
+    info = { ...info, scope }
+  }
   const oauth: McpOAuthInfo = {
     issuer: metadata.issuer,
-    scope,
+    scope: info.scope,
     redirectUrl,
     registration: client ? "registered" : metadata.registration_endpoint ? "dynamic" : "manual",
     fingerprint: await digest(JSON.stringify([info, client?.client_id])),

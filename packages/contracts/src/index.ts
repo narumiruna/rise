@@ -99,6 +99,8 @@ export type McpOAuthInfo = {
 
 export type McpDiscovery = { tools: McpTool[]; connection: McpConnection } | { oauth: McpOAuthInfo }
 
+export type McpOAuthRedirect = { authorizationUrl: string; cancel: string }
+
 export type McpOAuthStart = McpConnection & {
   fingerprint: string
   clientId?: string

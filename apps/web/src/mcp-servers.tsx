@@ -62,7 +62,7 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
 
   const edit = useCallback(
     (initial: Edit) => {
-      // Back exits the editor. Neither the form nor the OAuth handle goes in history.
+      // Back exits the editor. Never put form fields or the staged grant in history.
       window.history.pushState({ mcpEditor: true }, "")
       setNotice(undefined)
       setError(undefined)
@@ -116,6 +116,22 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
     },
     [discard, edit, run, setError],
   )
+
+  useEffect(() => {
+    // Back may restore the original page from the browser cache or reload it.
+    function cancelPending() {
+      const history = window.history
+      const cancel = history.state?.mcpCancel
+      if (typeof cancel !== "string") return
+      history.replaceState({ mcpEditor: true }, "")
+      void post(`${mcpPath}/oauth/cancel`, { cancel }).catch((err) => {
+        if (err instanceof Response && err.status === 401) onExpired()
+      })
+    }
+    cancelPending()
+    window.addEventListener("pageshow", cancelPending)
+    return () => window.removeEventListener("pageshow", cancelPending)
+  }, [onExpired])
 
   useEffect(() => {
     staged.current = incoming?.draft

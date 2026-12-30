@@ -130,7 +130,7 @@ const confirmations = {
   enable: ["mcp.enable", "mcp.enableConfirm"],
   disable: ["mcp.disable", "mcp.disableConfirm"],
   save: ["mcp.saveOn", "mcp.saveConfirm"],
-  saveOff: ["mcp.saveOff", "mcp.disableConfirm"],
+  saveOff: ["mcp.saveOff", "mcp.saveOffConfirm"],
   remove: ["mcp.remove", "mcp.removeConfirm"],
   disconnect: ["connection.disconnect", "mcp.disconnectConfirm"],
 } as const

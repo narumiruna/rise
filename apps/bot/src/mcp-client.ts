@@ -1,4 +1,5 @@
 import { McpClient, StreamableHttpTransport, type Tool } from "@earendil-works/pi-mcp"
+import { parseWwwAuthenticate } from "@earendil-works/pi-mcp/oauth"
 import type { McpTool } from "@narumitw/rise-contracts"
 
 export type McpTarget = { endpoint: string; token?: string; oauth?: boolean }
@@ -6,6 +7,7 @@ export type McpRecover = (
   rejected: string,
   status: 401 | 403,
   retry: boolean,
+  requestedScope?: string,
 ) => Promise<string | undefined>
 
 export class McpChallenge extends Error {
@@ -18,6 +20,8 @@ export class McpChallenge extends Error {
 }
 
 export class McpOutcomeUnknown extends Error {}
+export class McpCatalogLimit extends Error {}
+const maxRequests = 8
 
 function describe({ name, description, annotations }: Tool): McpTool {
   const { readOnlyHint: read, destructiveHint: destructive } = annotations ?? {}
@@ -56,17 +60,21 @@ async function connected<T>(
       const method = typeof init?.body === "string" ? JSON.parse(init.body).method : undefined
       // A stateless header mismatch or a request for more input can make Pi
       // resubmit tools/call. Never send a second call, even with a fresh ID.
-      if (method === "tools/call") {
-        if (called) throw new McpOutcomeUnknown()
-        called = true
-      }
       const safe = ["initialize", "server/discover", "tools/list"].includes(method)
       for (;;) {
-        if (++requests > 8 || String(url) !== new URL(target.endpoint).href || !(await permitted()))
+        if (
+          ++requests > maxRequests ||
+          String(url) !== new URL(target.endpoint).href ||
+          !(await permitted())
+        )
           throw new Error("MCP request unavailable")
         signal.throwIfAborted()
         const headers = new Headers(init?.headers)
         if (token) headers.set("Authorization", `Bearer ${token}`)
+        if (method === "tools/call") {
+          if (called) throw new McpOutcomeUnknown()
+          called = true
+        }
         const response = await fetch(url, {
           ...init,
           headers,
@@ -76,16 +84,22 @@ async function connected<T>(
         const { status } = response
         if ((status !== 401 && status !== 403) || init?.method === "DELETE") return response
         const header = response.headers.get("WWW-Authenticate") ?? ""
+        const challenge = parseWwwAuthenticate(header)
         await response.body?.cancel()
         if (
           token &&
           target.oauth &&
           recover &&
-          (status === 401 || header.includes("insufficient_scope")) &&
+          (status === 401 || challenge.error === "insufficient_scope") &&
           (await permitted())
         ) {
           const retry = safe && !refreshed && status === 401
-          const next = await recover(token, status, retry)
+          const next = await recover(
+            token,
+            status,
+            retry,
+            status === 403 ? challenge.scope : undefined,
+          )
           if (retry && next) {
             token = next
             refreshed = true
@@ -99,10 +113,16 @@ async function connected<T>(
   try {
     await client.connect(transport)
     const tools = await client.listTools({ signal })
+    // A successful probe must leave room to call a tool and close a server session.
+    if (tools.length > 256 || requests + 1 + Number(!!transport.sessionId) > maxRequests)
+      throw new McpCatalogLimit()
     if (
-      tools.length > 256 ||
       new Set(tools.map((tool) => tool.name)).size !== tools.length ||
-      tools.some((tool) => !/^[a-zA-Z0-9_.-]{1,128}$/.test(tool.name))
+      tools.some(
+        ({ name, description }) =>
+          !/^[a-zA-Z0-9_.-]{1,128}$/.test(name) ||
+          (description !== undefined && typeof description !== "string"),
+      )
     )
       throw new Error("Invalid MCP catalog")
     const result = await run(client, tools, signal)
@@ -150,7 +170,7 @@ export function runMcp(
         .map((block) => block.text)
         .join("\n")
       if (text) return text
-      if (result.structuredContent) return JSON.stringify(result.structuredContent)
+      if (result.structuredContent !== undefined) return JSON.stringify(result.structuredContent)
       if (result.content.length) throw new Error("MCP result is not text")
       return ""
     },

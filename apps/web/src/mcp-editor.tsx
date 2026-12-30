@@ -2,6 +2,7 @@ import type {
   McpAction,
   McpDiscovery,
   McpOAuthInfo,
+  McpOAuthRedirect,
   McpOAuthStart,
   McpServer,
   McpSettings,
@@ -250,9 +251,12 @@ export function McpEditor({
       ...client,
     }
     void run(
-      () => post<{ authorizationUrl: string }>(`${mcpPath}/oauth/start`, body),
+      () => post<McpOAuthRedirect>(`${mcpPath}/oauth/start`, body),
       (result) => {
-        window.location.assign(authorizationUrl(result.authorizationUrl))
+        const url = authorizationUrl(result.authorizationUrl)
+        // Back from the provider can cancel this login, but cannot finish it.
+        window.history.replaceState({ ...window.history.state, mcpCancel: result.cancel }, "")
+        window.location.assign(url)
       },
       (message) => {
         if (message === "mcp.registration") setOAuth({ ...oauth, registration: "manual" })

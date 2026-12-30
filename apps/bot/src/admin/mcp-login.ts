@@ -1,4 +1,4 @@
-import type { McpConnection, McpOAuthStart } from "@narumitw/rise-contracts"
+import type { McpConnection, McpOAuthRedirect, McpOAuthStart } from "@narumitw/rise-contracts"
 import { z } from "zod"
 import { discoverMcp, McpChallenge } from "../mcp-client"
 import {
@@ -25,6 +25,7 @@ type Flow = Server & {
   session: string
   origin: string
   path: string
+  cancel?: string
   publicRegistration?: string
   stateHash?: string
   draft?: string
@@ -35,6 +36,7 @@ type Record = {
   reconnect?: boolean
   expires?: number
   renewable?: boolean
+  requestedScope?: string
 }
 const flowsKey = "mcp-flows"
 const callback = z.strictObject({
@@ -81,6 +83,12 @@ export class McpLogin {
     const [flow] = this.#flows.splice(index, 1)
     if (flow.grant.slot !== keep?.slot) this.kv.delete(flow.grant.slot)
     this.kv.put(flowsKey, this.#flows)
+  }
+
+  cancel(admin: AdminRequest, cancel: string) {
+    const flow = this.#flows.find((f) => f.cancel === cancel)
+    check(flow && this.#valid(admin, flow), "expired")
+    this.clear(flow.id)
   }
 
   draft(admin: AdminRequest, draft: string) {
@@ -153,10 +161,15 @@ export class McpLogin {
       flow?.publicRegistration &&
       this.#valid(admin, flow) &&
       flow.publicRegistration === (await digest(JSON.stringify(info)))
-    return proposal(info, client, reuse ? flow.grant.clientId : undefined)
+    return proposal(info, client, reuse ? flow.grant.clientId : undefined, saved?.requestedScope)
   }
 
-  async start(input: McpOAuthStart, admin: AdminRequest, current: () => boolean, prior?: Grant) {
+  async start(
+    input: McpOAuthStart,
+    admin: AdminRequest,
+    current: () => boolean,
+    prior?: Grant,
+  ): Promise<McpOAuthRedirect> {
     const { id, endpoint, revision } = input
     check(this.box.available, "encryption")
     check(!this.#starting.has(id))
@@ -186,7 +199,9 @@ export class McpLogin {
           : undefined
       check(live())
       this.clear(id)
+      const cancel = crypto.randomUUID()
       this.#flows.push({
+        cancel,
         id,
         endpoint,
         revision,
@@ -200,7 +215,7 @@ export class McpLogin {
       })
       this.kv.put(grant.slot, { sealed })
       this.kv.put(flowsKey, this.#flows)
-      return { authorizationUrl }
+      return { authorizationUrl, cancel }
     } finally {
       this.#starting.delete(id)
     }
@@ -233,6 +248,7 @@ export class McpLogin {
       )
       const next = await this.#seal(flow, grant, credentials)
       check(current(), "expired")
+      delete flow.cancel
       flow.draft = crypto.randomUUID()
       this.kv.put(grant.slot, next)
       this.kv.put(flowsKey, this.#flows)
@@ -263,6 +279,7 @@ export class McpLogin {
     allowed: () => boolean,
     rejected?: string,
     retry = true,
+    requestedScope?: string,
   ): Promise<string> {
     const { slot } = grant
     const record = this.kv.get<Record>(slot)
@@ -272,7 +289,7 @@ export class McpLogin {
     validateIssuer(credentials, origins)
     check(allowed())
     if (this.kv.get<Record>(slot)?.version !== record.version)
-      return this.token(server, grant, allowed, rejected, retry)
+      return this.token(server, grant, allowed, rejected, retry, requestedScope)
     const running = this.#refresh.get(slot)
     if (running) return running
     const { access, refresh, expires } = credentials
@@ -293,7 +310,19 @@ export class McpLogin {
           error.code === "authentication" &&
           this.kv.get<Record>(slot)?.version === record.version
         )
-          this.kv.put(slot, { ...record, version: crypto.randomUUID(), reconnect: true })
+          this.kv.put(slot, {
+            ...record,
+            version: crypto.randomUUID(),
+            reconnect: true,
+            // Keep only bounded OAuth scope tokens, never a challenge or credential.
+            requestedScope:
+              requestedScope &&
+              requestedScope.length <= 2048 &&
+              /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(requestedScope) &&
+              !requestedScope.includes(access)
+                ? requestedScope
+                : undefined,
+          })
         throw error
       }
     }

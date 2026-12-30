@@ -127,7 +127,7 @@ export async function mcpOAuthOutbound(request) {
   if (remote.rejectCall)
     return new Response(null, {
       status: remote.rejectCall,
-      headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope"' },
+      headers: { "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="write read"' },
     })
   return reply({ content: [{ type: "text", text: "Found document" }] })
 }
@@ -194,18 +194,19 @@ export function registerMcpOAuthTests({
   async function start(post, revision, client = {}) {
     const { oauth } = await post("/discover", { ...connection, revision, login: true })
     assert.equal(oauth.issuer, remote.issuer)
-    assert.equal(oauth.scope, "read")
-    const { authorizationUrl } = await post("/oauth/start", {
+    assert.equal(oauth.scope, remote.expectedScope ?? "read")
+    const { authorizationUrl, cancel } = await post("/oauth/start", {
       ...connection,
       revision,
       fingerprint: oauth.fingerprint,
       ...client,
     })
+    remote.cancel = cancel
     const url = new URL(authorizationUrl)
     assert.equal(url.origin, remote.issuer)
     const params = url.searchParams
     assert.equal(params.get("redirect_uri"), oauth.redirectUrl)
-    assert.equal(params.get("scope"), "read")
+    assert.equal(params.get("scope"), remote.expectedScope ?? "read")
     assert.equal(params.get("resource"), endpoint)
     assert.equal(params.get("code_challenge_method"), "S256")
     remote.challenge = params.get("code_challenge")
@@ -344,6 +345,26 @@ export function registerMcpOAuthTests({
     assert.equal(remote.exchanges, 2)
   })
 
+  test("MCP OAuth: a pending login can only be cancelled by its original session", async () => {
+    const post = await setup("cancel")
+    const other = await browser()
+    const response = await start(post)
+    const { cancel } = remote
+    assert.match(cancel, /^[a-f0-9-]{36}$/)
+    assert.notEqual(cancel, response.state)
+    await other("/oauth/cancel", { cancel }, 409)
+    await restart(state, env)
+    await post("/oauth/cancel", { cancel })
+    await post("/oauth/finish", response, 409)
+    assert.equal(remote.exchanges, 0)
+    const next = await start(post)
+    const discard = remote.cancel
+    const staged = await post("/oauth/finish", next)
+    await post("/oauth/cancel", { cancel: discard }, 409)
+    assert.equal((await post("/discover", staged)).tools.length, 1)
+    assert.equal(remote.exchanges, 1)
+  })
+
   test("MCP OAuth: retry after denial reuses only the bound public registration", async () => {
     const post = await setup("retry")
     const declined = await start(post)
@@ -468,6 +489,21 @@ export function registerMcpOAuthTests({
     assert.ok((await server()).reconnect)
     assert.equal(remote.calls, 4)
     assert.equal(remote.renewals.length, 3)
+    remote.expectedScope = "read write"
+    const stale = await server()
+    const { oauth } = await post("/discover", {
+      ...connection,
+      revision: stale.revision,
+      login: true,
+    })
+    assert.equal(oauth.scope, remote.expectedScope)
+    assert.equal(remote.exchanges, 2)
+    assert.equal(remote.calls, 4)
+    await connect(post, stale.revision)
+    assert.equal(remote.calls, 4)
+    remote.rejectCall = undefined
+    assert.match(await run(762, 725), /Found document/)
+    assert.equal(remote.calls, 5)
   })
 
   test("MCP OAuth: an expired script cannot dispatch after waiting for a token", async () => {
