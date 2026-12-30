@@ -72,6 +72,15 @@ If your existing Worker is not named `rise`, follow [Worker Migration](#worker-m
 
 The script validates settings, deploys the private sandbox first, then deploys Rise with the secrets file. Only after both succeed does `--webhook` register the Rise URL. A dry run does not register a webhook. If registration fails, see [Webhook Registration](#webhook-registration).
 
+To deploy with `just` instead, install the Cloudflare CLI with `npm install -g cf`. Follow steps 1 and 2, but use `cf auth login` instead of `npx wrangler login`. Leave `CLOUDFLARE_CI_OVERRIDE_WORKER_NAME` unset so the two Workers keep distinct names. From the repository root, run:
+
+```sh
+just deploy --dry-run
+just deploy
+```
+
+`just deploy` runs `cf deploy` in `apps/bot` for `rise-sandbox` and then `rise`, using the same Worker settings as the npm commands. It registers and verifies the webhook only after both deployments succeed. To retry registration alone, run `just webhook https://rise.your-subdomain.workers.dev` with your actual URL.
+
 ### Verification
 
 1. Send `/id` in a private chat with the bot.
@@ -140,7 +149,7 @@ Rise stores passkey public keys, names and verification metadata in the shared a
 
 ### Webhook Registration
 
-If webhook registration fails, retry without deploying again. Use the HTTPS URL that Wrangler printed:
+If webhook registration fails, retry without deploying again. Use the HTTPS URL that `cf` or Wrangler printed:
 
 ```sh
 npm run webhook -- https://rise.your-subdomain.workers.dev

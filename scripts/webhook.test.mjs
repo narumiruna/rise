@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { test } from "node:test"
+import cfConfig from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
 import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
 
@@ -91,17 +92,31 @@ test("checks all Rise settings before deploying the sandbox", async (t) => {
   assert.deepEqual(calls, [])
 })
 
+test("cf refuses a CI override that would deploy both Workers to the same name", async (t) => {
+  const run = t.mock.fn()
+  await assert.rejects(
+    deploy({ args: ["--cf"], settings, env: { CLOUDFLARE_CI_OVERRIDE_WORKER_NAME: "rise" }, run }),
+    /CLOUDFLARE_CI_OVERRIDE_WORKER_NAME/,
+  )
+  assert.equal(run.mock.callCount(), 0)
+})
+
 function deployment(t, args, fail) {
   const calls = telegram(t, "")
   const result = deploy({
     args,
     settings: { ...settings, UNRELATED: "ignored" },
     env: { ...settings, CLOUDFLARE_ACCOUNT_ID: "mock-account" },
-    run(command, flags, { env }) {
-      assert.equal(command, "wrangler")
-      const config = flags[2]
+    run(command, flags, { env, cwd }) {
+      const cf = args.includes("--cf")
+      assert.equal(command, cf ? "cf" : "wrangler")
+      assert.equal(cwd, cf ? "apps/bot" : undefined)
+      const config = calls.length === 0 ? sandbox : rise
+      const name = config === sandbox ? "rise-sandbox" : "rise"
       calls.push(config)
-      const expected = ["deploy", "--config", config, "--strict"]
+      const expected = cf
+        ? ["deploy", "--mode", name, "--worker", name]
+        : ["deploy", "--config", config, "--strict"]
       if (args.includes("--dry-run")) expected.push("--dry-run")
       if (config === rise) {
         const file = flags.at(-1)
@@ -119,7 +134,7 @@ function deployment(t, args, fail) {
         assert.equal(config, rise)
         writeFileSync(output, record([origin]))
       }
-      if (config === fail) throw new Error("Wrangler failed")
+      if (config === fail) throw new Error("Deployment failed")
     },
   })
   return { calls, result }
@@ -131,22 +146,46 @@ test("deploys the sandbox first and sends secrets only to Rise", async (t) => {
   assert.deepEqual(calls, [sandbox, rise])
 })
 
-test("dry-runs both Workers without contacting Telegram even with --webhook", async (t) => {
-  const { calls, result } = deployment(t, ["--dry-run", "--webhook"])
-  await result
-  assert.deepEqual(calls, [sandbox, rise])
+test("cf selects the private sandbox and public app from the shared Worker configs", () => {
+  const privateWorker = cfConfig({ mode: "rise-sandbox" }).worker
+  assert.equal(privateWorker.name, "rise-sandbox")
+  assert.equal(privateWorker.workersDev, false)
+  assert.equal(privateWorker.previewUrls, false)
+  assert.deepEqual(privateWorker.env, {})
+  assert.deepEqual(privateWorker.exports.CodemodeSandbox, {
+    type: "durable-object",
+    storage: "sqlite",
+  })
+  const app = cfConfig({ mode: "rise" }).worker
+  assert.equal(app.name, "rise")
+  assert.equal(app.env.CODEMODE_SANDBOX.worker, privateWorker.name)
+  assert.equal(app.env.CODEMODE_SANDBOX.exportName, "CodemodeSandbox")
+  assert.equal(app.env.CHATS.exportName, "ChatSession")
+  assert.equal(app.env.ACCESS.exportName, "ChatAccess")
+  assert.equal(app.env.AI.type, "ai")
+  assert.deepEqual(app.assets.runWorkerFirst, ["/api/*", "/telegram/*"])
+  assert.throws(() => cfConfig({ mode: "unknown" }), /--mode/)
 })
 
-for (const config of [sandbox, rise]) {
-  test(`stops before registration if ${config} fails`, async (t) => {
-    const { calls, result } = deployment(t, ["--webhook"], config)
-    await assert.rejects(result, /Wrangler failed/)
-    assert.deepEqual(calls, config === sandbox ? [sandbox] : [sandbox, rise])
+for (const cli of ["cf", "wrangler"]) {
+  const args = cli === "cf" ? ["--cf", "--webhook"] : ["--webhook"]
+  test(`${cli}: dry-runs both Workers without contacting Telegram even with --webhook`, async (t) => {
+    const { calls, result } = deployment(t, [...args, "--dry-run"])
+    await result
+    assert.deepEqual(calls, [sandbox, rise])
+  })
+
+  for (const config of [sandbox, rise]) {
+    test(`${cli}: stops before registration if ${config} fails`, async (t) => {
+      const { calls, result } = deployment(t, args, config)
+      await assert.rejects(result, /Deployment failed/)
+      assert.deepEqual(calls, config === sandbox ? [sandbox] : [sandbox, rise])
+    })
+  }
+
+  test(`${cli}: --webhook registers the Rise URL only after both deployments succeed`, async (t) => {
+    const { calls, result } = deployment(t, args)
+    await result
+    assert.deepEqual(calls, [sandbox, rise, ...registration])
   })
 }
-
-test("--webhook registers the Rise URL only after both deployments succeed", async (t) => {
-  const { calls, result } = deployment(t, ["--webhook"])
-  await result
-  assert.deepEqual(calls, [sandbox, rise, ...registration])
-})

@@ -18,6 +18,7 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
-    "miniflare": "5.20261217.1"
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0"
   }
 }
