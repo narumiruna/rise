@@ -31,6 +31,7 @@ const connection = target.extend({
 const discovery = connection.extend({ login: z.literal(true).optional() })
 const ticket = z.strictObject({ draft: z.uuid() })
 const start = target.extend({
+  draft: z.uuid().optional(),
   authMode: z.literal("oauth"),
   fingerprint: z.string(),
   clientId: z.string().trim().min(1).max(1024).optional(),
@@ -198,16 +199,8 @@ export class McpServers {
     }
     const { data } = start.safeParse(body)
     check(data && (!data.clientSecret || data.clientId), "invalid", 400)
-    check(this.#approved(data.endpoint), "origin", 400)
-    const previous = this.#find(data.id)
-    check(previous?.revision === data.revision)
-    check(previous || this.#servers.length < 8, "limit")
-    return this.#login.start(
-      data,
-      admin,
-      () => admin.allowed() && this.#find(data.id) === previous,
-      previous?.endpoint === data.endpoint ? previous.grant : undefined,
-    )
+    const { server, current } = this.#candidate(data, admin)
+    return this.#login.start(data, admin, current, server.grant)
   }
 
   #candidate(input: McpConnection, admin: AdminRequest) {
@@ -246,12 +239,15 @@ export class McpServers {
   ): Promise<McpDiscovery> {
     const { server, current, previous } = this.#candidate(input, admin)
     const { id, endpoint, authMode } = server
+    const connection = { id, endpoint, authMode, revision: input.revision, draft: input.draft }
     const info = async (challenge?: McpChallenge) => {
       const { oauth } = await this.#login.inspect(server, admin, current, server.grant, challenge)
       check(current())
-      return { oauth }
+      return input.draft ? { oauth, connection } : { oauth }
     }
-    if (authMode === "oauth" && (input.login || !server.grant)) return info()
+    const needsScope = () => server.grant && this.#login.needsScope(server.grant)
+    if (authMode === "oauth" && (input.login || !server.grant || (input.draft && needsScope())))
+      return info()
     const saved =
       previous &&
       previous.endpoint === endpoint &&
@@ -272,10 +268,11 @@ export class McpServers {
       record(tools.length)
       return {
         tools,
-        connection: { id, endpoint, authMode, revision: input.revision, draft: input.draft },
+        connection,
       }
     } catch (error) {
       record(null)
+      if (input.draft && needsScope()) return info()
       if (authMode === "none" && error instanceof McpChallenge && error.status === 401)
         return info(error)
       throw error

@@ -36,7 +36,7 @@ type Issuer = {
   resource: string
   scope: string
 }
-type Client = Issuer & { clientInformation: OAuthClientInformation }
+type Client = Issuer & { clientInformation: OAuthClientInformation; registeredScope?: string }
 export type Pending = Client & { codeVerifier: string }
 export type Credentials = Client & { access: string; refresh?: string; expires?: number }
 
@@ -150,6 +150,11 @@ export async function discoverIssuer(
   return info
 }
 
+function covers(registered: string, requested: string) {
+  const allowed = new Set(registered.split(" "))
+  return requested.split(" ").every((s) => !s || allowed.has(s))
+}
+
 export async function proposal(
   info: Issuer,
   prior?: Credentials,
@@ -157,7 +162,7 @@ export async function proposal(
   requestedScope?: string,
 ) {
   const { metadata, resource, redirectUrl } = info
-  const client =
+  let client =
     prior &&
     prior.resource === resource &&
     prior.redirectUrl === redirectUrl &&
@@ -169,13 +174,20 @@ export async function proposal(
         ? { client_id: registeredId }
         : undefined
   // A challenge can change the consent proposal, never the live grant or a refresh.
-  if (prior && client === prior.clientInformation && requestedScope) {
-    const scopes = [info.scope, prior.scope, requestedScope]
-      .flatMap((s) => s.split(" "))
-      .filter(Boolean)
-    const scope = [...new Set(scopes)].join(" ")
-    check(scope.length <= 2048, "limit")
-    info = { ...info, scope }
+  let registeredScope: string | undefined
+  if (prior && client === prior.clientInformation) {
+    if (requestedScope) {
+      const scopes = [info.scope, prior.scope, requestedScope]
+        .flatMap((s) => s.split(" "))
+        .filter(Boolean)
+      const scope = [...new Set(scopes)].join(" ")
+      check(scope.length <= 2048, "limit")
+      info = { ...info, scope }
+    }
+    // No registration metadata for a manual or legacy client: only assume
+    // scopes from its last consent. Offer replacement before expanding them.
+    registeredScope = prior.registeredScope ?? prior.scope
+    if (!covers(registeredScope, info.scope)) client = undefined
   }
   const oauth: McpOAuthInfo = {
     issuer: metadata.issuer,
@@ -184,7 +196,7 @@ export async function proposal(
     registration: client ? "registered" : metadata.registration_endpoint ? "dynamic" : "manual",
     fingerprint: await digest(JSON.stringify([info, client?.client_id])),
   }
-  return { info, client, oauth }
+  return { info, client, oauth, registeredScope }
 }
 
 export async function beginLogin(
@@ -196,6 +208,7 @@ export async function beginLogin(
   const { info, oauth } = plan
   const { metadata, redirectUrl, scope } = info
   check(input.fingerprint === oauth.fingerprint)
+  let registeredScope = input.clientId ? scope : (plan.registeredScope ?? scope)
   let clientInformation = input.clientId
     ? { client_id: input.clientId, client_secret: input.clientSecret }
     : plan.client
@@ -226,6 +239,13 @@ export async function beginLogin(
         (!result.client_secret || result.client_secret.length <= 8192),
       "registration",
     )
+    registeredScope = result.scope ?? scope
+    check(
+      typeof registeredScope === "string" &&
+        registeredScope.length <= 2048 &&
+        covers(registeredScope, scope),
+      "registration",
+    )
     clientInformation = { client_id: result.client_id, client_secret: result.client_secret }
   }
   const state = crypto.randomUUID()
@@ -236,7 +256,7 @@ export async function beginLogin(
   })
   approved(authorizationUrl.href, origins)
   check(current())
-  const pending: Pending = { ...info, clientInformation, codeVerifier }
+  const pending: Pending = { ...info, clientInformation, registeredScope, codeVerifier }
   return { pending, state, authorizationUrl: authorizationUrl.href }
 }
 

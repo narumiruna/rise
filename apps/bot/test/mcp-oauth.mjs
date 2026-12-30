@@ -54,7 +54,7 @@ export async function mcpOAuthOutbound(request) {
     return Response.json({
       ...body,
       redirect_uris: remote.wrongCallback ? [site] : body.redirect_uris,
-      client_id: "generated",
+      client_id: `generated-${remote.registrations.length}`,
     })
   }
   if (pathname === "/token") {
@@ -63,7 +63,7 @@ export async function mcpOAuthOutbound(request) {
     assert.equal(body.get("resource"), endpoint)
     if (remote.client)
       assert.equal(auth, `Basic ${Buffer.from(`manual:${secret}`).toString("base64")}`)
-    else assert.equal(body.get("client_id"), "generated")
+    else assert.equal(body.get("client_id"), remote.authorizingClient)
     const renewing = body.get("grant_type") === "refresh_token"
     if (renewing) {
       remote.renewals.push(body.get("refresh_token"))
@@ -115,6 +115,13 @@ export async function mcpOAuthOutbound(request) {
   if (method === "notifications/initialized") return new Response(null, { status: 202 })
   if (method === "tools/list") {
     if (remote.expired === auth) return new Response(null, { status: 401 })
+    if (remote.listScope && !remote.granted.split(" ").includes(remote.listScope))
+      return new Response(null, {
+        status: 403,
+        headers: {
+          "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${remote.listScope}"`,
+        },
+      })
     return reply({
       tools: [
         { name: "lookup", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
@@ -192,7 +199,12 @@ export function registerMcpOAuthTests({
     return browser()
   }
   async function start(post, revision, client = {}) {
-    const { oauth } = await post("/discover", { ...connection, revision, login: true })
+    const { oauth } = await post("/discover", {
+      ...connection,
+      revision,
+      login: true,
+      draft: client.draft,
+    })
     assert.equal(oauth.issuer, remote.issuer)
     assert.equal(oauth.scope, remote.expectedScope ?? "read")
     const { authorizationUrl, cancel } = await post("/oauth/start", {
@@ -205,6 +217,14 @@ export function registerMcpOAuthTests({
     const url = new URL(authorizationUrl)
     assert.equal(url.origin, remote.issuer)
     const params = url.searchParams
+    remote.authorizingClient = params.get("client_id")
+    remote.granted = params.get("scope")
+    if (!remote.client) {
+      const index = Number(remote.authorizingClient.split("-")[1]) - 1
+      const registered = remote.registrations[index].scope.split(" ")
+      for (const scope of remote.granted.split(" "))
+        assert.ok(registered.includes(scope), "Client is not registered for the requested scope")
+    }
     assert.equal(params.get("redirect_uri"), oauth.redirectUrl)
     assert.equal(params.get("scope"), remote.expectedScope ?? "read")
     assert.equal(params.get("resource"), endpoint)
@@ -446,6 +466,37 @@ export function registerMcpOAuthTests({
     assert.notEqual((await server()).revision, saved.revision)
   })
 
+  test("MCP OAuth: an initial scope challenge returns an unshared draft for explicit step-up", async () => {
+    const post = await setup("step-up")
+    const other = await browser()
+    remote.listScope = "write"
+    const ticket = await post("/oauth/finish", await start(post))
+    const challenge = await post("/discover", ticket)
+    assert.deepEqual(challenge.connection, { ...connection, ...ticket })
+    assert.equal(challenge.oauth.scope, "read write")
+    assert.equal(challenge.oauth.registration, "dynamic")
+    assert.equal(await server(), undefined)
+    assert.equal(remote.registrations.length, 1)
+    assert.equal(remote.exchanges, 1)
+    const request = { ...challenge.connection, fingerprint: challenge.oauth.fingerprint }
+    await other("/oauth/start", request, 409)
+    await post("/oauth/start", { ...request, endpoint: `${docs}/other` }, 409)
+    await restart(state, env, "mcp-clock")
+    assert.deepEqual(await post("/discover", ticket), challenge)
+    remote.expectedScope = "read write"
+    const callback = await start(post, undefined, ticket)
+    await post("/discover", ticket, 409)
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.registrations[1].scope, "read write")
+    const updated = await post("/oauth/finish", callback)
+    const result = await post("/discover", updated)
+    assert.equal(result.tools.length, 1)
+    assert.equal(await server(), undefined)
+    await post("", { ...result.connection, action: "save", enabled: true })
+    assert.ok((await server()).enabled)
+    assert.equal(remote.calls, 0)
+  })
+
   test("MCP OAuth: concurrent group and private turns refresh once, retain rotations and never replay dispatched calls", async () => {
     const post = await setup("rotation")
     // Issue the first token in the past. Restore real time before ChatSession schedules alarms.
@@ -500,6 +551,8 @@ export function registerMcpOAuthTests({
     assert.equal(remote.exchanges, 2)
     assert.equal(remote.calls, 4)
     await connect(post, stale.revision)
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.registrations[1].scope, "read write")
     assert.equal(remote.calls, 4)
     remote.rejectCall = undefined
     assert.match(await run(762, 725), /Found document/)

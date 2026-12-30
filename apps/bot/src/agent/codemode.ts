@@ -18,7 +18,7 @@ import {
   createCodemodeExtension,
 } from "@earendil-works/pi-durable/codemode"
 import { type McpJob, mcpTools } from "./mcp"
-import { type WorkspaceJob, workspaceTools } from "./workspace"
+import { workspaceTools } from "./workspace"
 
 // Count a lower bound before JSON expands control characters. Once
 // over budget, do not build a complete string or a second UTF-8 copy.
@@ -48,7 +48,7 @@ class ChatSandbox extends RemoteCodemodeSandbox {
   constructor(
     ctx: DurableObjectState,
     env: Env,
-    private current: () => WorkspaceJob | undefined,
+    private current: () => McpJob | undefined,
   ) {
     super({
       remote: () => env.CODEMODE_SANDBOX.getByName(ctx.id.toString()),
@@ -59,7 +59,8 @@ class ChatSandbox extends RemoteCodemodeSandbox {
 
   override start(code: string, options: CodemodeRunOptions): CodemodeRun {
     const job = this.current()
-    if (!job) throw new Error("No active job")
+    if (!job?.script) throw new Error("No active script")
+    const deadline = Date.now() + (options.timeoutMs ?? 10_000)
     let calls = 0
     // Pi keeps the newline after our synthetic options directive.
     const run = super.start(code.replace(/^\n/, ""), {
@@ -69,6 +70,9 @@ class ChatSandbox extends RemoteCodemodeSandbox {
         options.onCall(call)
       },
     })
+    // Nested Pi tasks can still be running while the VM result awaits permission.
+    // timeoutMs is the remaining time on Pi's persisted deadline, also on resume.
+    job.script.live = () => !run.finished && !options.signal?.aborted && Date.now() < deadline
     return {
       get finished() {
         return run.finished
@@ -130,11 +134,17 @@ export function sessionTools(ctx: DurableObjectState, env: Env) {
         timeout_ms: Math.min(options.timeoutMs ?? 10_000, 10_000),
         max_output_tokens: Math.min(options.maxOutputTokens ?? 2048, 2048),
       }
-      return original.execute(
-        { code: `// @options: ${JSON.stringify(limits)}\n${code}` },
-        api,
-        context,
-      )
+      const script = { taskId: api.taskId, live: () => false }
+      job.script = script
+      try {
+        return await original.execute(
+          { code: `// @options: ${JSON.stringify(limits)}\n${code}` },
+          api,
+          context,
+        )
+      } finally {
+        if (job.script === script) job.script = undefined
+      }
     },
   }
   const workspace = workspaceTools(ctx.storage, () => current)

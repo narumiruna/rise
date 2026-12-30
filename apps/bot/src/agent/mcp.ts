@@ -1,4 +1,4 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable"
+import type { ToolRegistration, ToolTaskInput } from "@earendil-works/pi-durable"
 import {
   McpCatalogLimit,
   McpOutcomeUnknown,
@@ -9,6 +9,7 @@ import {
 import type { WorkspaceJob } from "./workspace"
 
 export type McpJob = WorkspaceJob & {
+  script?: { taskId: number; live(): boolean }
   authorizeMcp(server: string): Promise<McpTarget | undefined>
   recoverMcp(server: string, ...args: Parameters<McpRecover>): ReturnType<McpRecover>
 }
@@ -39,11 +40,18 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
         additionalProperties: false,
       },
       outputLimits: { maxBytes, maxLines: maxBytes },
-      async execute(args, _api, { abortSignal }) {
+      async execute(args, api, context) {
+        const { abortSignal } = context
         const job = current()
-        if (!job) throw new Error("Access denied")
-        const permitted = async () =>
-          current() === job && (await job.permitted()) && current() === job
+        const script = job?.script
+        if (!job || !script) throw new Error("Access denied")
+        const parent = await api.commit(async (tx) => {
+          const task = (await tx.task(api.taskId))?.input as ToolTaskInput | undefined
+          return task?.kind === "nested" ? task.parent : undefined
+        }, context)
+        const live = () =>
+          current() === job && job.script === script && script.taskId === parent && script.live()
+        const permitted = async () => live() && (await job.permitted()) && live()
         const input = args as { server: string; name: string; arguments?: Record<string, unknown> }
         try {
           if (!(await permitted())) throw new Error()
@@ -56,6 +64,7 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
             permitted,
             call,
             (...args) => job.recoverMcp(input.server, ...args),
+            live,
             abortSignal,
           )
           if (!(await permitted())) throw new Error()

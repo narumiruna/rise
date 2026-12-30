@@ -71,6 +71,10 @@ export async function mcpOutbound(request) {
     )
   }
   if (method === "tools/list") {
+    if (remote.arm) {
+      await remote.arm()
+      remote.arm = undefined
+    }
     if (pathname === "/slow") {
       await wait(10000, null, { ref: false, signal: request.signal }).catch(() => {})
       return reply({ tools: [lookup] })
@@ -456,6 +460,24 @@ export function registerMcpTests({
       const result = await run(chat, 680 + i, `return {value:JSON.parse(await ${call("falsy")})}`)
       assert.deepEqual(output(result), { value })
     }
+  })
+
+  test("MCP: the last dispatch check cannot outlive its script deadline", async () => {
+    await setup("mcp-deadline", origins, "mcp-clock")
+    await admin(chat, "approve")
+    await change(save)
+    const stub = await access()
+    remote.arm = () => stub.blockDispatch()
+    const reply = await run(
+      chat,
+      688,
+      `// @options: {"timeout_ms":400}\nreturn await ${call("late", "purge")}`,
+    )
+    assert.match(reply, /Script failed|timeout|timed out/i)
+    assert.ok(await stub.released())
+    assert.deepEqual(calls(), [])
+    assert.match(await run(chat, 689, `return await ${call("next")}`), /Page for next/)
+    assert.equal(calls().length, 1)
   })
 
   test("MCP: a stalled list times out without saving the server", { timeout: 15000 }, async () => {

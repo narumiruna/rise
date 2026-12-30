@@ -42,6 +42,7 @@ async function connected<T>(
   permitted: () => Promise<boolean>,
   run: (client: McpClient, tools: Tool[], signal: AbortSignal) => Promise<T>,
   recover?: McpRecover,
+  live?: () => boolean,
   abort?: AbortSignal,
 ) {
   const timeout = AbortSignal.timeout(7000)
@@ -71,6 +72,7 @@ async function connected<T>(
         signal.throwIfAborted()
         const headers = new Headers(init?.headers)
         if (token) headers.set("Authorization", `Bearer ${token}`)
+        if (live && !live()) throw new Error("Script ended")
         if (method === "tools/call") {
           if (called) throw new McpOutcomeUnknown()
           called = true
@@ -152,6 +154,7 @@ export function runMcp(
   permitted: () => Promise<boolean>,
   call: { name: string; arguments?: Record<string, unknown> } | undefined,
   recover: McpRecover,
+  live: () => boolean,
   abort?: AbortSignal,
 ) {
   return connected(
@@ -175,6 +178,7 @@ export function runMcp(
       return ""
     },
     recover,
+    live,
     abort,
   )
 }

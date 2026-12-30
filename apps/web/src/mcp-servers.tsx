@@ -92,8 +92,7 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
           if (!result) return
           if (
             !draft ||
-            !("connection" in result) ||
-            result.connection.authMode !== "oauth" ||
+            result.connection?.authMode !== "oauth" ||
             result.connection.draft !== draft
           ) {
             discard()
@@ -107,7 +106,9 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
             setError("mcp.conflict")
             return
           }
-          edit({ server, restored: { id, endpoint, draft, tools: result.tools } })
+          const restored = { id, endpoint, draft }
+          if ("oauth" in result) edit({ server, restored, oauth: result.oauth })
+          else edit({ server, restored: { ...restored, tools: result.tools } })
         },
         (message) => {
           if (message === "mcp.expired" || message === "mcp.conflict") discard()

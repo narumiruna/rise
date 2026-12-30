@@ -264,6 +264,10 @@ export class McpLogin {
     }
   }
 
+  needsScope(grant: Grant) {
+    return !!this.kv.get<Record>(grant.slot)?.requestedScope
+  }
+
   reconnect(grant: Grant) {
     const record = this.kv.get<Record>(grant.slot)
     return (

@@ -337,6 +337,7 @@
   "mcp.clientSecret": "Client secret (if required)",
   "mcp.sharedAccount": "If enabled, all approved, unpaused chats will use the account you authorize. Signing in does not enable the server.",
   "mcp.connect": "Connect with OAuth",
+  "mcp.stepUp": "This draft needs more permissions. Review the scopes above before authorizing again. No changes are shared until you save.",
   "mcp.staged": "OAuth authorization is temporary. Telegram can’t use this new authorization until you save and enable the server.",
   "mcp.oauthRetry": "OAuth did not finish. Open the server settings or add a server to try again.",
   "mcp.reload": "Reload settings",

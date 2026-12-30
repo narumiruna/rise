@@ -35,7 +35,7 @@ import { Confirmation, Failure, Tools, useMcpRequest } from "./mcp-controls"
 export type Edit = {
   server?: McpServer
   oauth?: McpOAuthInfo
-  restored?: { id: string; endpoint: string; draft: string; tools: McpTool[] }
+  restored?: { id: string; endpoint: string; draft: string; tools?: McpTool[] }
 }
 
 type Action = "save" | "saveOff" | "remove" | "disconnect"
@@ -231,7 +231,7 @@ export function McpEditor({
       () => post<McpDiscovery>(`${mcpPath}/discover`, login ? { ...body, login: true } : body),
       (result) => {
         if ("oauth" in result) {
-          change({ mode: "oauth" })
+          if (!draft) change({ mode: "oauth" })
           setOAuth(result.oauth)
         } else {
           if (mode === "auto") setFields({ ...fields, mode: "none" })
@@ -246,7 +246,7 @@ export function McpEditor({
   function start(client: Pick<McpOAuthStart, "clientId" | "clientSecret">) {
     if (!oauth || locked || noKey) return
     const body: McpOAuthStart = {
-      ...connection(fields, server),
+      ...connection(fields, server, undefined, draft),
       fingerprint: oauth.fingerprint,
       ...client,
     }
@@ -490,7 +490,7 @@ export function McpEditor({
           />
         )}
         {oauth && !noKey && <OAuthDetails info={oauth} busy={locked} onStart={start} />}
-        {draft && <p className="mcp-note">{t("mcp.staged")}</p>}
+        {draft && <p className="mcp-note">{t(oauth ? "mcp.stepUp" : "mcp.staged")}</p>}
       </section>
       <section className="mcp-panel">
         <Tools tools={tools} />
