@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdtempDisposableSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import { test } from "node:test"
 import cfConfig, { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
@@ -138,12 +138,14 @@ function deployment(t, args, fail) {
       if (config === rise) {
         const file = flags.at(-1)
         expected.push("--secrets-file", file)
+        assert.ok(isAbsolute(file), "The secrets path must not depend on the child process cwd")
         assert.equal(statSync(file).mode & 0o777, 0o600)
         assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), settings)
       }
       assert.deepEqual(flags, expected)
       if (output) {
         assert.ok(!args.includes("--dry-run"))
+        assert.ok(isAbsolute(output), "The report path must not depend on the child process cwd")
         if (!cf) assert.equal(config, rise)
         writeFileSync(output, record(config === rise ? [origin] : [], name))
       }
@@ -157,6 +159,18 @@ test("deploys the sandbox first and sends secrets only to Rise", async (t) => {
   const { calls, result } = deployment(t, [])
   await result
   assert.deepEqual(calls, [sandbox, rise])
+})
+
+test("cf can use reports and secrets from a relative TMPDIR", async (t) => {
+  const previous = process.env.TMPDIR
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+  })
+  process.env.TMPDIR = "."
+  const { calls, result } = deployment(t, ["--cf", "--webhook"])
+  await result
+  assert.deepEqual(calls, ["build:web", sandbox, rise, ...registration])
 })
 
 test("cf accepts comments and trailing commas, but rejects malformed JSONC", () => {
