@@ -19,6 +19,7 @@ export type ModelEnv = Env & {
 }
 
 export type Snapshot = AgentModel & {
+  grant?: number
   thinkingLevel?: ModelThinkingLevel
   revision?: number
   source?: AgentProvider["source"]
@@ -120,13 +121,14 @@ function workersAI(ai: Ai) {
   // Only the inference payload goes to the binding, never SDK HTTP headers.
   const inference: typeof fetch = async (url, init) => {
     const request = new Request(url, init)
-    const { model, messages } = await request.json<ChatCompletionsInput>()
+    const { model, messages, tools } = await request.json<ChatCompletionsInput>()
     const selected = workersModels.find((item) => item.id === model)
     if (!selected) throw new Error("Unknown Workers AI model")
     return ai.run(
       selected.id,
       {
         messages,
+        tools,
         stream: true,
         max_completion_tokens: 1024,
         chat_template_kwargs: { enable_thinking: false },
@@ -146,15 +148,17 @@ function workersAI(ai: Ai) {
 // generation (including an alarm retry), never from the persisted queue.
 export function agentModels(env: ModelEnv) {
   const models = createModels()
-  function prepare(chatId: number, snapshot: Snapshot) {
+  function prepare(chatId: number, snapshot: Snapshot, isCurrent: () => boolean) {
     models.clearProviders()
     const { provider: id, modelId, endpoint } = snapshot
     const auth = {
       apiKey: {
         name: id,
         resolve: async () => {
+          // /reset removes the queued job without changing provider access.
+          if (!isCurrent()) throw new Error("Chat job cancelled")
           const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
-          if (!auth) throw new Error("Provider access unavailable")
+          if (!auth || !isCurrent()) throw new Error("Provider access unavailable")
           return { auth }
         },
       },

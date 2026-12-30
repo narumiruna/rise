@@ -1,14 +1,18 @@
 import assert from "node:assert/strict"
+import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { test } from "node:test"
+import { deploy } from "./deploy.mjs"
 import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
 
 const origin = "https://rise.fixture.workers.dev"
 const url = `${origin}/telegram/TestBot`
 const secrets = { BOT_TOKEN: "mock-bot", WEBHOOK_SECRET: "mock-webhook" }
 
+function record(targets, workerName = "rise") {
+  return JSON.stringify({ type: "deploy", worker_name: workerName, targets })
+}
+
 test("only the last deployment can supply the Worker URL", () => {
-  const record = (targets, workerName = "rise") =>
-    JSON.stringify({ type: "deploy", worker_name: workerName, targets })
   const output = `${record([origin])}\n${record(["example.org", origin])}\n{"type":"build"}\n`
   assert.equal(deployedWorkerUrl(output), origin)
   assert.throws(() => deployedWorkerUrl(record([origin], "other")), /Webhook not registered/)
@@ -48,10 +52,12 @@ function telegram(t, current, registered = url) {
   return calls
 }
 
+const registration = ["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"]
+
 test("registers a new webhook, then verifies it", async (t) => {
   const calls = telegram(t, "")
   await registerWebhook(origin, secrets)
-  assert.deepEqual(calls, ["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"])
+  assert.deepEqual(calls, registration)
 })
 
 test("does not replace a different webhook or contact Telegram for an invalid origin", async (t) => {
@@ -65,5 +71,82 @@ test("does not replace a different webhook or contact Telegram for an invalid or
 test("retrying the same URL fails if Telegram does not confirm it", async (t) => {
   const calls = telegram(t, url, "")
   await assert.rejects(registerWebhook(origin, secrets), /verification failed/)
-  assert.deepEqual(calls, ["getMe", "getWebhookInfo", "setWebhook", "getWebhookInfo"])
+  assert.deepEqual(calls, registration)
+})
+
+const sandbox = "wrangler.sandbox.jsonc"
+const rise = "wrangler.jsonc"
+const settings = { ...secrets, ADMIN_TOKEN: "mock-admin", ENCRYPTION_KEY: "ab".repeat(32) }
+
+test("checks all Rise settings before deploying the sandbox", async (t) => {
+  const run = t.mock.fn()
+  const calls = telegram(t, "")
+  for (const name of Object.keys(settings)) {
+    await assert.rejects(
+      deploy({ args: ["--webhook"], settings: { ...settings, [name]: "" }, env: {}, run }),
+      new RegExp(name),
+    )
+  }
+  assert.equal(run.mock.callCount(), 0)
+  assert.deepEqual(calls, [])
+})
+
+function deployment(t, args, fail) {
+  const calls = telegram(t, "")
+  const result = deploy({
+    args,
+    settings: { ...settings, UNRELATED: "ignored" },
+    env: { ...settings, CLOUDFLARE_ACCOUNT_ID: "mock-account" },
+    run(command, flags, { env }) {
+      assert.equal(command, "wrangler")
+      const config = flags[2]
+      calls.push(config)
+      const expected = ["deploy", "--config", config, "--strict"]
+      if (args.includes("--dry-run")) expected.push("--dry-run")
+      if (config === rise) {
+        const file = flags.at(-1)
+        expected.push("--secrets-file", file)
+        assert.equal(statSync(file).mode & 0o777, 0o600)
+        assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), settings)
+      }
+      assert.deepEqual(flags, expected)
+      const { WRANGLER_OUTPUT_FILE_PATH: output, ...variables } = env
+      assert.deepEqual(variables, {
+        CLOUDFLARE_ACCOUNT_ID: "mock-account",
+        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false",
+      })
+      if (output) {
+        assert.equal(config, rise)
+        writeFileSync(output, record([origin]))
+      }
+      if (config === fail) throw new Error("Wrangler failed")
+    },
+  })
+  return { calls, result }
+}
+
+test("deploys the sandbox first and sends secrets only to Rise", async (t) => {
+  const { calls, result } = deployment(t, [])
+  await result
+  assert.deepEqual(calls, [sandbox, rise])
+})
+
+test("dry-runs both Workers without contacting Telegram even with --webhook", async (t) => {
+  const { calls, result } = deployment(t, ["--dry-run", "--webhook"])
+  await result
+  assert.deepEqual(calls, [sandbox, rise])
+})
+
+for (const config of [sandbox, rise]) {
+  test(`stops before registration if ${config} fails`, async (t) => {
+    const { calls, result } = deployment(t, ["--webhook"], config)
+    await assert.rejects(result, /Wrangler failed/)
+    assert.deepEqual(calls, config === sandbox ? [sandbox] : [sandbox, rise])
+  })
+}
+
+test("--webhook registers the Rise URL only after both deployments succeed", async (t) => {
+  const { calls, result } = deployment(t, ["--webhook"])
+  await result
+  assert.deepEqual(calls, [sandbox, rise, ...registration])
 })

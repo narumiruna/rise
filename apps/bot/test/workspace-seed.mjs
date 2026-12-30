@@ -1,0 +1,103 @@
+import { Workspace } from "@cloudflare/computer"
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
+import { createModels } from "@earendil-works/pi-ai/models"
+import { createRegistry, Harness } from "@earendil-works/pi-durable"
+import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
+import { defaultModel } from "../src/agent/models.ts"
+import { selectStore } from "../src/agent/workspace.ts"
+import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
+
+export { default } from "../src/index.ts"
+
+export class ChatAccess extends Access {
+  legacyReapprove(id) {
+    this.ctx.storage.sql.exec("DELETE FROM chats WHERE id = ?", id)
+    this.seedApproval(id, false)
+  }
+
+  seedApproval(id, paused) {
+    this.ctx.storage.sql.exec("INSERT INTO chats (id, paused) VALUES (?, ?)", id, Number(paused))
+  }
+}
+
+async function open(storage) {
+  const harness = await Harness.open(
+    await openDurableObjectSqliteStorage(storage),
+    { models: createModels(), registry: createRegistry() },
+    context,
+  )
+  return harness.root(context, {
+    agent: { model: defaultModel, tools: [], instructions: "No tools" },
+  })
+}
+
+export class ChatSession extends Session {
+  async enableBackgroundSummary() {
+    const root = await open(this.ctx.storage)
+    await root.configure(
+      {
+        compaction: { reserveTokens: 1024, backgroundTokens: 16384, keepRecentTokens: 1 },
+      },
+      context,
+    )
+  }
+
+  drained() {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM telegram_inbox LIMIT 1").toArray().length === 0
+  }
+
+  queueLegacy(input) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO telegram_inbox (payload) VALUES (?)",
+      JSON.stringify(input),
+    )
+  }
+
+  async queueReset(input) {
+    input.model = await this.env.ACCESS.getByName("admin").modelForChat(input.target.chatId)
+    const { storage } = this.ctx
+    storage.sql.exec(
+      "INSERT INTO telegram_inbox (payload) VALUES (NULL), (?)",
+      JSON.stringify(input),
+    )
+    // Observe the requested deadline before workerd can clamp a past time
+    // to its own clock. The first alarm processes the reset in one tick.
+    const now = Date.now
+    const tick = now() + 250
+    Date.now = () => tick
+    try {
+      await this.alarm()
+      return (await storage.getAlarm()) - tick
+    } finally {
+      Date.now = now
+    }
+  }
+
+  async seed() {
+    const { storage } = this.ctx
+    const root = await open(storage)
+    await root.commit(async (tx) => {
+      const store = await tx.doc(CodemodeStoreDoc, root.id)
+      store.values.owner = "unknown account"
+    }, context)
+    const { fs } = new Workspace({ storage })
+    const home = `/rise-${encodeURIComponent(JSON.stringify([defaultModel.provider, null, 0]))}`
+    await fs.mkdir(home)
+    await fs.mkdir("/other")
+    await fs.writeFile("/other/todo.md", "hidden")
+    await fs.symlink("/other", `${home}/link`)
+  }
+
+  async switchAndStop() {
+    const root = await open(this.ctx.storage)
+    await root.reset(undefined, context)
+    // Simulate a stop after the Pi transaction but before updating the queue marker.
+    await selectStore(root, JSON.stringify(["other", null, 1]))
+    await root.commit(async (tx) => {
+      const store = await tx.doc(CodemodeStoreDoc, root.id)
+      if (store.values.owner !== undefined) throw new Error("Previous store was not detached")
+      store.values.owner = "B"
+    }, context)
+  }
+}

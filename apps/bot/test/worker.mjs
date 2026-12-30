@@ -12,10 +12,12 @@ import { registerAdminTests } from "./admin.mjs"
 import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
 import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
 import { providerOutbound, registerProviderTests } from "./providers.mjs"
+import { holdSandbox, registerWorkspaceTests, scriptResponse } from "./workspace.mjs"
 
 const root = fileURLToPath(new URL("../../../", import.meta.url))
 const directory = await mkdtemp(join(tmpdir(), "rise-test-"))
 const config = JSON.parse(await readFile(join(root, "wrangler.jsonc"), "utf8"))
+const sandbox = JSON.parse(await readFile(join(root, "wrangler.sandbox.jsonc"), "utf8"))
 const requests = []
 const deliveries = []
 const external = []
@@ -29,6 +31,8 @@ const privateMarkers = [
   "mock-xai-",
   "rotated-openai",
   "private upstream",
+  "/rise-%5B",
+  "unknown account",
   "mock-openai",
   "mock-anthropic",
   "test-admin",
@@ -55,6 +59,7 @@ function manifest(contents, fixture) {
 
 // Exercise Pi's real OAuth client and stream parsers against simulated services.
 async function outbound(request) {
+  if (request.url === "https://gate.test/") return holdSandbox()
   const extra = await providerOutbound(request, completion, responses)
   if (extra) return extra
   const { origin, hostname, pathname } = new URL(request.url)
@@ -107,7 +112,7 @@ async function outbound(request) {
     await slowRequest.resume.promise
   }
   if (last === "failure") return new Response("private failure details", { status: 400 })
-  return completion("Pi says ", last)
+  return scriptResponse(body, completion) ?? completion("Pi says ", last)
 }
 
 function responses(body, anthropic) {
@@ -188,9 +193,9 @@ async function start(
   state = "state",
   shim = state.startsWith("legacy") ? "legacy" : null,
 ) {
-  const fixture = shim
-    ? await readFile(new URL(`./${shim}.mjs`, import.meta.url), "utf8")
-    : undefined
+  const seed = shim === "workspace-seed"
+  const fixture =
+    shim && !seed ? await readFile(new URL(`./${shim}.mjs`, import.meta.url), "utf8") : undefined
   const dev = { outboundService: { type: "fetcher", handler: outbound } }
   const compatibilityDate = config.compatibility_date
   const env = {
@@ -204,10 +209,13 @@ async function start(
   for (const binding of config.durable_objects.bindings) {
     env[binding.name] = {
       type: "durable-object",
-      worker: config.name,
+      worker: binding.script_name ?? config.name,
       exportName: binding.class_name,
     }
   }
+  const gate = state === "workspace-gate"
+  const wasm = (await readdir(directory)).find((file) => file.endsWith("-quickjs.wasm"))
+  assert.ok(wasm)
   worker = new Miniflare({
     cf: false,
     resourcePersistencePath: join(directory, state),
@@ -224,7 +232,34 @@ async function start(
           compatibilityFlags: config.compatibility_flags,
           env,
           exports: config.exports,
-          manifest: manifest(await readFile(join(directory, "index.js"), "utf8"), fixture),
+          manifest: manifest(
+            await readFile(join(directory, seed ? "workspace-seed.js" : "index.js"), "utf8"),
+            fixture,
+          ),
+        },
+      },
+      {
+        dev,
+        config: {
+          name: sandbox.name,
+          compatibilityDate: sandbox.compatibility_date,
+          exports: sandbox.exports,
+          manifest: {
+            mainModule: gate ? "gate.js" : "sandbox.js",
+            modules: {
+              ...(gate && {
+                "gate.js": {
+                  type: "esm",
+                  contents: await readFile(new URL("./sandbox-gate.mjs", import.meta.url), "utf8"),
+                },
+              }),
+              "sandbox.js": {
+                type: "esm",
+                contents: await readFile(join(directory, "sandbox.js"), "utf8"),
+              },
+              [wasm]: { type: "wasm", contents: await readFile(join(directory, wasm)) },
+            },
+          },
         },
       },
       {
@@ -248,10 +283,12 @@ async function start(
 }
 
 before(async () => {
-  execFileSync("wrangler", ["deploy", "--dry-run", "--outdir", directory], {
-    cwd: root,
-    env: { ...process.env, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false" },
-  })
+  for (const args of [[], ["-c", "wrangler.sandbox.jsonc"], ["apps/bot/test/workspace-seed.mjs"]]) {
+    execFileSync("wrangler", ["deploy", ...args, "--dry-run", "--outdir", directory], {
+      cwd: root,
+      env: { ...process.env, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false" },
+    })
+  }
   await start()
 })
 after(async () => {
@@ -941,6 +978,8 @@ test("upgrades the legacy queue, chat access, Pi history and encrypted Codex gra
   await send(201, 4, "after upgrade")
   assert.equal((await delivered(201, 2)).text, "Pi says legacy queue")
   assert.equal((await delivered(201, 4)).text, "Pi says after upgrade")
+  assert.ok(!requests[offset].tools?.length)
+  assert.equal(requests[offset + 1].tools[0].function.name, "codemode")
   assert.deepEqual(
     requests.slice(offset).map((r) => r.model),
     [glm.modelId, gemma.modelId],
@@ -1013,12 +1052,34 @@ test("disconnect before reading a legacy grant is durable; a stale model is not 
   await restart("state")
 })
 
+const session = async (id) =>
+  (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id))
+
+registerWorkspaceTests({
+  restart,
+  admin,
+  send,
+  delivered,
+  requests,
+  deliveries,
+  modelSettings,
+  gemma,
+  glm,
+  rejectDelivery: () => {
+    rejectNextDelivery = true
+  },
+  session,
+  access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
+})
+
 registerProviderTests({
   start,
+  session,
   stop: () => worker.dispose(),
   admin,
   send,
   delivered,
+  deliveries,
   assertSealed,
   fetch: (...args) => worker.dispatchFetch(...args),
   external,

@@ -6,7 +6,7 @@ Rise is a Telegram assistant on Cloudflare Workers. The React/Radix admin page a
 
 The Worker checks permissions with the shared `ChatAccess` Durable Object. It queues approved questions in the chat's `ChatSession` Durable Object so Telegram doesn't have to wait for the model.
 
-Each `ChatSession` runs Pi Durable on an alarm and stores both the queue and chat history in its own SQLite database.
+Each `ChatSession` runs Pi Durable on an alarm. Its SQLite database holds the queue, chat history, workspace files and script data. A private Worker runs model-written JavaScript in QuickJS. File operations run in `ChatSession`, which checks the queued job and its permissions on each call.
 
 ```mermaid
 flowchart TB
@@ -20,13 +20,16 @@ flowchart TB
             direction LR
             Handler[Message handler] -->|Run on alarm| Pi[Pi Durable]
             Handler <-->|Queue| DB[(SQLite)]
-            Pi <-->|Chat history| DB
+            Pi <-->|Chat history and script data| DB
+            Pi <-->|File tools| Workspace
+            Workspace <-->|Files| DB
         end
     end
     Worker -->|Admin authentication and chat access| Access
     Worker -->|Queue approved questions| Session
     Access <-->|Login and refresh| OAuth[OAuth providers]
     Access <-->|Policy checks and credentials| Session
+    Pi <-->|Codemode RPC| Sandbox[Private QuickJS Worker]
     Session -->|sendMessage| Delivery[Telegram Bot API]
     Session <-->|AI binding| AI[Workers AI]
     Session <-->|HTTPS| External[Pi providers]
@@ -49,7 +52,7 @@ Run `npm ci` at the repository root. You need a Cloudflare account and, for a ne
 
 ### Deployment
 
-No tunnel is needed for the `workers.dev` URL.
+Reserve two Worker names in the same account: `rise` and `rise-sandbox`. Check for name conflicts and review [resource limits and costs](#workspace-limits-and-costs) before deploying. Only `rise` needs a public URL. No tunnel is needed for its `workers.dev` URL.
 
 If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
 
@@ -60,14 +63,14 @@ If your existing Worker is not named `rise`, follow [Worker Migration](#worker-m
 
    Run `chmod 600 .env.production` for both new and existing deployments.
 
-3. Check the deployment, then deploy the Worker and register the Telegram webhook:
+3. Check both bundles, then deploy both Workers and register the Telegram webhook:
 
    ```sh
    npm run deploy -- --dry-run
    npm run deploy -- --webhook
    ```
 
-If registration fails, see [Webhook Registration](#webhook-registration).
+The script validates settings, deploys the private sandbox first, then deploys Rise with the secrets file. Only after both succeed does `--webhook` register the Rise URL. A dry run does not register a webhook. If registration fails, see [Webhook Registration](#webhook-registration).
 
 ### Verification
 
@@ -79,7 +82,17 @@ If registration fails, see [Webhook Registration](#webhook-registration).
 
 In groups, mention the bot or reply to it. Address commands to the bot, for example `/id@YourBot` or `/stats@YourBot`.
 
-Use `/stats` to check the message count and `/reset` to start a new conversation.
+Use `/stats` to check the message count. `/reset` starts a new conversation, clears pending messages and resets the count. It keeps saved files and script data.
+
+### Workspace
+
+Ask Rise to work with text files in the chat's virtual `/workspace` directory. For example:
+
+1. “Write a checklist for buying milk and rice to `/workspace/todo.md`.”
+2. “Mark milk as done.”
+3. “Read the checklist and tell me only how many items are left.”
+
+Use a model that supports tool calls. The model can call `codemode` to run JavaScript. Scripts can call `read`, `write`, `edit`, `ls`, `find` and literal-text `grep`. They can also use `store()` and `load()` for small JSON values. They cannot run Bash, access your device, delete files or make network requests. A failed script does not commit its `store()` changes, but completed file writes remain.
 
 ## Configuration
 
@@ -117,9 +130,11 @@ test -f .env.production && ! grep -Eq '^(CODEX_)?ENCRYPTION_KEY=' .env.productio
 
 Rise stores passkey public keys, names and verification metadata in the shared admin Durable Object. It stores session ID digests, not the session cookies. Your authenticator handles the private key and device unlock. Rise does not receive your fingerprint, face data or PIN.
 
-Everyone in a group shares one conversation across all forum topics. The selected provider receives the active conversation.
+**Everyone in a group shares the conversation, files and script data across all topics.** Any member who can address Rise can ask it to read or overwrite a file. Do not store secrets. The provider receives the active conversation, including script code, output, return values and diagnostics. Nested file results do not automatically go to the model, but a script can return file contents.
 
-`/reset` does not erase stored history. Neither does pausing or revoking access.
+- Each chat has its own storage. Restarting, redeploying with the same Durable Objects or switching models on the same provider account preserves it.
+- Changing provider, custom endpoint or credential revision starts a separate workspace and conversation. Returning to the same provider, endpoint version and credential revision restores its files and script data, not the old conversation. Replacing a key creates a new revision even if you enter the same key.
+- `/reset`, pausing and revoking do not erase stored history, files or script data. Pausing or revoking stops new operations and replies from the old job. Reapproving the chat can make its saved data available again.
 
 ## Troubleshooting
 
@@ -151,6 +166,8 @@ Skip this section for new installations or if the Worker is already named `rise`
 ### Upgrades and Recovery
 
 - **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
+- **Workspace upgrade:** Stop new deliveries and drain the old queue before the first upgrade. Pre-upgrade jobs have no approval version. They can finish text replies if still authorized but cannot use workspace tools. Keep the `CHATS` namespace and class names. Run `npm run deploy -- --dry-run` and confirm only the sandbox bundles QuickJS WASM. Use `npm run deploy` to update both Workers without changing the webhook. Verify the sandbox has no public routes. Try the [checklist](#workspace) in two approved test chats, then check isolation, restart and `/reset`.
+- **Workspace rollback:** Drain the queue and finish all scripts before rolling back Rise. Do not use an older Worker with pending tool calls or jobs that lost permission. If you cannot verify compatibility, pause affected chats and fix forward. Keep SQLite intact. Retire the sandbox only after no Worker refers to it. Before upgrading again, stop new deliveries and drain the older Worker's queue too. Rise discards pending jobs if their approval cannot be verified across versions.
 - **Unreadable credential:** If **Check Local Settings** reports **Unreadable Credential**, ask the operator to restore the original `ENCRYPTION_KEY`. Check again after deployment. If recovery is impossible, confirm **Disconnect** and set up the connection again.
 - **Device checks:** On an approved HTTPS test site, register a passkey with a physical device. Test cancellation, sign-out, sign-in and password manager sync. After removal, confirm that the passkey no longer grants access. Local virtual authenticators cannot verify native prompts or sync.
 - **Deployment checks:** Verify the Cloudflare route and relying party ID (the exact hostname). Check automated clients before testing token disablement. Confirm that cancellation leaves access unchanged, both switch directions require passkey verification and a same-token deployment preserves the setting. While token access is off, rotate the test token. Check that only the new token works, old sessions fail and registered passkeys still work. Stop rollout if any check fails.
@@ -162,7 +179,14 @@ Skip this section for new installations or if the Worker is already named `rise`
 
 ### Message Delivery
 
-Telegram can receive a duplicate reply if delivery succeeds but its acknowledgement is lost.
+Rise keeps the Telegram update ID for each accepted question and reset. A retried webhook cannot repeat a queued edit, even if `/reset` discarded it before execution. Telegram can still receive a duplicate reply if delivery succeeds but its acknowledgement is lost.
+
+### Workspace Limits and Costs
+
+- At most six tool rounds per question. A script has a 10-second deadline, 10,000 QuickJS interrupt polls, 32 MiB of VM memory and 24 nested calls. Script options can lower the deadline or output budget, not raise them.
+- Each file and each nested result is limited to 32 KiB. Paths are limited to 512 characters including the `/workspace/` prefix. Request up to 32 `grep` matches per page. Large pages can return fewer results. Use the returned offsets to continue. If one entry exceeds the limit, reduce the search context or shorten the line. A call accepts up to 64 KiB of JSON arguments. The saved JSON store is limited to 64 KiB per workspace.
+- Script output is text only. The script result, including store writes, is limited to 128 KiB. Rise limits text output to an estimated 2,048 tokens. Pi caps tool content at 16 KiB before it appends any diagnostics. Use smaller files or return a summary if output is cut.
+- Tool rounds can add model requests. Both Workers share the account's quotas. Sandbox requests, time waiting for tools, SQLite operations and retained data can incur charges. These limits are not a spending cap. Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) for your plan.
 
 ### Provider Compatibility
 
@@ -182,7 +206,7 @@ Use only services whose DNS and paths you control or trust. Do not allow private
 
 See the [CI workflow](.github/workflows/ci.yml) for the Node.js version and test commands.
 
-To try the admin UI and commands locally, use test values only:
+Run both Workers together with the following command. Use test values only. The local AI binding is not required to test the admin UI and Telegram commands:
 
 ```sh
 npm run dev -- --local --var ADMIN_TOKEN:dev-check --var WEBHOOK_SECRET:dev-test-hook
@@ -197,7 +221,7 @@ curl -sS http://127.0.0.1:8787/telegram/RiseBot \
   -d '{"update_id":1,"message":{"message_id":1,"from":{"id":123,"is_bot":false},"chat":{"id":123,"type":"private"},"text":"/stats"}}'
 ```
 
-Change `update_id` and `message_id` for each new update. Use `npm test` for local AI conversations. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
+Change `update_id` and `message_id` for each new update. Use `npm test` for local AI conversations. The tests run the bundled QuickJS sandbox with simulated model and Telegram responses. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
 
 ### Admin translations
 

@@ -12,15 +12,36 @@ export class ChatSession extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    ctx.storage.sql.exec(
+    const { sql, kv } = ctx.storage
+    sql.exec(
       "CREATE TABLE IF NOT EXISTS telegram_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT)",
     )
+    sql.exec("CREATE TABLE IF NOT EXISTS telegram_receipts (update_id INTEGER PRIMARY KEY)")
+    // Also import on re-upgrade. A pending edit can be older than the
+    // previous Worker's 128 recent IDs, and /reset can discard its payload.
+    const state = kv.get<State>("session")
+    if (state)
+      sql.exec(
+        "INSERT OR IGNORE INTO telegram_receipts SELECT value FROM json_each(?)",
+        JSON.stringify(state.recent),
+      )
+    sql.exec(`INSERT OR IGNORE INTO telegram_receipts
+      SELECT json_extract(payload, '$.updateId') FROM telegram_inbox
+      WHERE json_valid(payload) AND json_type(payload, '$.updateId') = 'integer'`)
   }
 
   async accept(input: Input, action: "message" | "stats" | "reset") {
     const { storage } = this.ctx
     const state = storage.kv.get<State>("session") ?? { count: 0, recent: [] }
     if (state.recent.includes(input.updateId)) return null
+    // Pi has no submission record for a queued edit discarded by /reset.
+    if (action !== "stats") {
+      const receipt = storage.sql.exec(
+        "INSERT OR IGNORE INTO telegram_receipts (update_id) VALUES (?)",
+        input.updateId,
+      )
+      if (!receipt.rowsWritten) return null
+    }
 
     // Synchronous writes and the alarm are committed before the webhook is acknowledged.
     if (action === "reset") {
@@ -33,7 +54,7 @@ export class ChatSession extends DurableObject {
     }
     state.recent = [...state.recent.slice(-127), input.updateId]
     storage.kv.put("session", state)
-    if (action !== "stats") await storage.setAlarm(Date.now())
+    if (action !== "stats") await storage.setAlarm(Date.now() + 1)
     return state.count
   }
 
@@ -59,11 +80,13 @@ export class ChatSession extends DurableObject {
       console.error("Telegram reply failed after retries")
     }
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
-    if (this.#first()) await this.ctx.storage.setAlarm(Date.now())
+    // A fast reset can finish in the alarm's own millisecond. Reusing
+    // that timestamp can coalesce the next wake with the current one.
+    if (this.#first()) await this.ctx.storage.setAlarm(Date.now() + 1)
   }
 
   async #open() {
-    this.#agent ??= await openAgent(this.ctx.storage, this.env)
+    this.#agent ??= await openAgent(this.ctx, this.env)
     return this.#agent
   }
 
@@ -72,14 +95,23 @@ export class ChatSession extends DurableObject {
     const token = this.env.BOT_TOKEN
     if (!token) throw new Error("Missing BOT_TOKEN")
     const access = this.env.ACCESS.getByName("admin")
-    const permitted = await access.permitted(target.chatId, input.model)
-    if (this.#first()?.id !== id) return
+    const current = () => this.#first()?.id === id
+    const permitted = async () => (await access.permitted(target.chatId, input.model)) && current()
     let answer: string | undefined
-    if (permitted) {
+    if (await permitted()) {
       const agent = await this.#open()
-      answer = await agent.answer(target.chatId, updateId, text, input.model)
+      let stale = false
+      const guard = async () => {
+        if (!(await permitted())) stale = true
+        return !stale
+      }
+      answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)
+      if (stale || (answer && !(await permitted()))) return
     }
-    if (!(await access.allowed(target.chatId)) || this.#first()?.id !== id) return
+    // A failed provider login can invalidate its own credential. Only the
+    // generic error may still go to the original, continuously approved chat.
+    if (!answer && (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()))
+      return
     await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
   }
 }
