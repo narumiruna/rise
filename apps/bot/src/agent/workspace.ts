@@ -55,7 +55,14 @@ export async function selectStore(root: Conversation, destination: string) {
 const names = new Set(["read", "write", "edit", "ls", "find", "grep"])
 const root = "/workspace"
 const largeSearchPage = "Search page exceeds 32 KiB"
-const limits = { root, read: { maxBytes }, write: { maxBytes }, edit: { maxBytes } }
+const limits = {
+  root,
+  // Use the SDK's original-byte line check too. Otherwise decoding a BOM
+  // can hide overflow when the reader keeps only maxBytes + 1 bytes.
+  read: { maxBytes, lineTruncation: { bytes: maxBytes } },
+  write: { maxBytes },
+  edit: { maxBytes },
+}
 
 export type WorkspaceJob = {
   destination: string

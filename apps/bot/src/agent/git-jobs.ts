@@ -4,7 +4,7 @@ import { directoryFor, type Repositories, stage } from "./repositories"
 
 const key = "git-job"
 type Job = { id: number; request: CloneRequest; analysis?: boolean } & (
-  | { phase: "queued" | "downloading" }
+  | { phase: "deciding" | "queued" | "downloading" }
   | { phase: "published"; repo: Checkout; inspected?: true }
   | { phase: "reply"; text: string }
 )
@@ -50,7 +50,7 @@ export class GitJobs {
       queued: () => Boolean(this.get()),
       confirm: (request) => {
         check(current() && !analysis && !this.get())
-        this.storage.kv.put<Job>(key, { id, request, phase: "queued" })
+        this.storage.kv.put<Job>(key, { id, request, phase: "deciding" })
       },
     }
   }
@@ -58,8 +58,9 @@ export class GitJobs {
   // The original model turn interprets the user's intent, not a keyword list.
   finishTurn(id: number, answer?: string) {
     const job = this.get()
-    if (job?.id !== id || job.phase !== "queued") return false
-    if (answer === "GIT_ANALYZE") this.storage.kv.put<Job>(key, { ...job, analysis: true })
+    if (job?.id !== id || job.phase !== "deciding") return false
+    const analysis = answer ? answer === "GIT_ANALYZE" : undefined
+    this.storage.kv.put<Job>(key, { ...job, phase: "queued", analysis })
     return true
   }
 
@@ -106,6 +107,7 @@ export class GitJobs {
     check(job.phase === "published")
     const { dir, branch, head } = job.repo
     const result = `已複製到 ${dir}（${branch}，${head.slice(0, 8)}）。`
+    if (job.analysis === undefined) return save(`${result}\n無法確認後續要求，未進行分析。`)
     if (!job.analysis) return save(result)
     if (!(await permitted()) || !current()) return
     const answer = await analyze(dir).catch(() => undefined)

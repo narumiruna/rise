@@ -24,7 +24,10 @@ export function validPart(part: string) {
   return (
     part &&
     part !== "." &&
-    part !== ".." &&
+    // The Git index rejects "../" even as a suffix, and its walker treats
+    // drive-prefixed names as roots. Reject these at checkout and on writes.
+    !part.endsWith("..") &&
+    !/^[a-z]:/i.test(part) &&
     !/^\.git$/i.test(part) &&
     !/[/\\\p{Cc}\p{Cs}\uFFFD]/u.test(part)
   )

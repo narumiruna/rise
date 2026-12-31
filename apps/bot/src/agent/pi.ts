@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
-import { AssistantEntry, Harness } from "@earendil-works/pi-durable"
+import { AssistantEntry, Harness, type SubmissionRecord } from "@earendil-works/pi-durable"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { sessionTools } from "./codemode"
 import type { GitScope } from "./git-tools"
@@ -61,8 +61,31 @@ export async function openAgent(ctx: DurableObjectState, env: Env, repos: Reposi
     )
     return input.wait(context)
   }
+  async function answerText(result?: SubmissionRecord) {
+    if (result?.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
+      return
+    const entry = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), context)
+    if (entry?.conversationId !== root.id) return
+    const message = entry.model?.find((item) => item.role === "assistant")
+    return message?.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim()
+  }
   return {
     reset,
+    async completedAnswer(updateId: number) {
+      // Read the terminal submission only. Never resubmit a writable turn.
+      const result = await root.commit(
+        (tx) => tx.submissionByRequest(root.id, `telegram:${updateId}`),
+        context,
+      )
+      const answer = await answerText(result)
+      if (answer && storage.kv.get("agent-submission") === updateId)
+        storage.kv.delete("agent-submission")
+      return answer
+    },
     async answer(
       chatId: number,
       updateId: number,
@@ -128,17 +151,8 @@ export async function openAgent(ctx: DurableObjectState, env: Env, repos: Reposi
       }
       const result = await submit(updateId, text, git?.analysis).finally(() => activate(undefined))
       storage.kv.delete("agent-submission")
-      if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
-        return
       if (git?.analysis && !git.inspected()) return
-      const entry = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), context)
-      if (entry?.conversationId !== root.id) return
-      const message = entry.model?.find((item) => item.role === "assistant")
-      return message?.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-        .trim()
+      return answerText(result)
     },
   }
 }

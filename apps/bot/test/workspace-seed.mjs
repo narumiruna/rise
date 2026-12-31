@@ -81,7 +81,8 @@ export class ChatSession extends Session {
     if (phase === "downloading") {
       fs.mkdirSync(stage(id))
       fs.writeFileSync(`${stage(id)}/partial`, "incomplete")
-    } else {
+    } else if (phase === "published") {
+      job.analysis = false
       const repo = storage.sql
         .exec("SELECT * FROM git_repos WHERE root = ?", workspacePath(root, request.dir))
         .one()

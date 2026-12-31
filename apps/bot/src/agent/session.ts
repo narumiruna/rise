@@ -149,10 +149,13 @@ export class ChatSession extends DurableObject {
           input.git ? this.#git.scope(id, text, current, analysis) : undefined,
         )
       const task = this.#git.get()
-      if (task?.id === id && input.git) {
+      if (task?.id === id && input.git && task.phase !== "deciding") {
         answer = await this.#git.resume(task, destinationOf(input.model), current, guard, ask)
       } else {
-        answer = await ask()
+        answer =
+          task?.phase === "deciding"
+            ? await (await this.#open()).completedAnswer(updateId)
+            : await ask()
         if (current() && this.#git.finishTurn(id, answer)) return "queued"
       }
     }

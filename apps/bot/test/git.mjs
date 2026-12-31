@@ -146,6 +146,53 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: reboot recovers the analysis decision without resubmitting a writable turn", async () => {
+    const id = 8140
+    const state = "git-decision"
+    await restart(state, {}, "workspace-seed")
+    await admin(id, "approve")
+    serve()
+    // Persist the original Pi submission, but seed its Git reservation separately
+    // so the alarm cannot advance it before the simulated stop.
+    const prompt = scriptPrompt(
+      1,
+      'store("count",(load("count")??0)+1);return "queued"',
+      ` please clone and inspect ${url}`,
+    )
+    analysisPrompt(prompt, 'return await tools.read({path:"demo/src/main.txt"})')
+    await send(id, 1, prompt)
+    assert.equal((await delivered(id, 1)).text, "GIT_ANALYZE")
+    for (const updateId of [1, 3]) {
+      const chat = await session(id)
+      for (let i = 0; i < 100 && !(await chat.drained()); i++) await wait(10)
+      assert.ok(await chat.drained())
+      const model = await (await access()).modelForChat(id)
+      const dir = updateId === 1 ? "/workspace/demo" : "/workspace/other"
+      const text = updateId === 1 ? prompt : clonePrompt(updateId)
+      await chat.seedGit(
+        { updateId, target: { chatId: id, messageId: updateId }, model, text },
+        { url: `${url}.git`, dir },
+        "deciding",
+      )
+      const offset = requests.length
+      serve()
+      await restart(state, {}, "workspace-seed")
+      const check = scriptPrompt(updateId + 1, 'return load("count")')
+      await send(id, updateId + 1, check)
+      assert.equal(output((await delivered(id, updateId + 1)).text), 1)
+      const answer = replies(id, updateId).at(-1).text
+      cloned(answer, dir)
+      if (updateId === 1) {
+        assert.match(answer, /Bluebird entry/)
+        assert.deepEqual(prompts(offset), [`Git analysis: ${prompt}`, check])
+      } else {
+        assert.match(answer, /未進行分析/)
+        assert.deepEqual(prompts(offset), [check])
+      }
+      assert.deepEqual(traffic, transfer)
+    }
+  })
+
   test("Git: a restart after Pi inspected the repository reuses its completed analysis", async () => {
     const state = "workspace-gate"
     const id = 8136
@@ -588,6 +635,39 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: unsupported index and drive paths cannot enter a checkout or hide local files", async () => {
+    const id = 8141
+    await setup("git-incompatible-names", id)
+    const trees = [
+      { "...": "all dots" },
+      { "C:": { sub: { "note.txt": "drive" } } },
+      { "folder..": { "a.txt": "index" } },
+    ]
+    for (const [i, tree] of trees.entries()) {
+      serve(repository(tree).respond)
+      assert.match(await clone(id, i + 1), /未完成/)
+      assert.deepEqual(traffic, transfer)
+    }
+    await empty(id, 4)
+    serve()
+    cloned(await clone(id, 5))
+    const paths = ["...", "C:/sub/note.txt", "nested/a:/note", "folder../a.txt", "nested/.../child"]
+    for (const [i, path] of paths.entries()) {
+      const result = output(
+        await run(
+          id,
+          6 + i,
+          `${requireDenied}
+        const dir="/workspace/demo"
+        await denied("write",{path:dir+"/${path}",content:"hidden"})
+        return [JSON.parse(await tools.git_status({dir})).clean,await tools.git_diff({dir})]`,
+        ),
+      )
+      assert.deepEqual(result, [true, "No tracked changes."])
+    }
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: unrepresentable names and non-UTF-8 or binary edits leave bytes and counters intact", async () => {
     const id = 8139
     await restart("git-encoding", {}, "workspace-seed")
@@ -818,6 +898,34 @@ export function registerGitTests({
       (await chat.gitState()).repos.reduce((sum, r) => sum + r.bytes, 0),
       max,
     )
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: a BOM must not hide an oversized source line, even on a continuation", async () => {
+    const id = 8142
+    await setup("git-bom", id)
+    const oversized = `\uFEFF${"x".repeat(40000)}`
+    const repo = repository({
+      "large.txt": oversized,
+      "pages.txt": `first\n${oversized}\nlast`,
+      "boundary.txt": `\uFEFF${"x".repeat(32765)}`,
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const result = output(
+      await run(
+        id,
+        2,
+        `${requireDenied}
+      await denied("read",{path:"demo/large.txt"})
+      const path="demo/pages.txt"
+      const first=JSON.parse(await tools.read({path}))
+      await denied("read",{path,offset:first.nextOffset,byteOffset:first.nextByteOffset})
+      const last=JSON.parse(await tools.read({path,offset:3}))
+      return [first.content,first.nextOffset,last.content,(await tools.read({path:"demo/boundary.txt"})).length]`,
+      ),
+    )
+    assert.deepEqual(result, ["first", 2, "last", 32765])
     assert.deepEqual(traffic, transfer)
   })
 
