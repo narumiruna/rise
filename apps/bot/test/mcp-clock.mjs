@@ -33,6 +33,11 @@ export class ChatAccess extends Access {
     return this.phase === "released"
   }
 
+  grantExpiry() {
+    const [{ grant }] = this.ctx.storage.kv.get("mcp-servers")
+    return this.ctx.storage.kv.get(grant.slot).expires
+  }
+
   seedRestricted() {
     this.ctx.storage.kv.put("mcp-servers", [
       {

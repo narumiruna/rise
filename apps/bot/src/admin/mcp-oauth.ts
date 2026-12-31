@@ -203,10 +203,12 @@ function covers(registered: string, requested: string) {
   return requested.split(" ").every((s) => !s || allowed.has(s))
 }
 
+export type PublicRegistration = { key: string; expires: number }
+
 export async function proposal(
   info: Issuer,
   prior?: Credentials,
-  registeredId?: string,
+  registered?: PublicRegistration & { clientId: string },
   status?: { requestedScope?: string; clientRejected?: boolean },
 ) {
   const { metadata, resource, redirectUrl } = info
@@ -218,9 +220,7 @@ export async function proposal(
     prior.metadata.token_endpoint === metadata.token_endpoint &&
     prior.metadata.authorization_endpoint === metadata.authorization_endpoint
       ? prior.clientInformation
-      : registeredId
-        ? { client_id: registeredId }
-        : undefined
+      : undefined
   // A challenge can change the consent proposal, never the live grant or a refresh.
   let registeredScope: string | undefined
   if (prior && client === prior.clientInformation) {
@@ -237,6 +237,17 @@ export async function proposal(
     registeredScope = prior.registeredScope ?? prior.scope
     if (status?.clientRejected || !covers(registeredScope, info.scope)) client = undefined
   }
+  // Match the final scope proposal, including a step-up requested by a tool.
+  // Retry a public DCR registration only within its original consent window.
+  let registration: PublicRegistration | undefined
+  if (!client && metadata.registration_endpoint) {
+    const key = await digest(JSON.stringify(info))
+    if (registered?.key === key && registered.expires > Date.now()) {
+      client = { client_id: registered.clientId }
+      registeredScope = info.scope
+      registration = { key, expires: registered.expires }
+    } else registration = { key, expires: Date.now() + 600000 }
+  }
   const oauth: McpOAuthInfo = {
     oauthOrigins: info.oauthOrigins,
     issuer: metadata.issuer,
@@ -245,7 +256,7 @@ export async function proposal(
     registration: client ? "registered" : metadata.registration_endpoint ? "dynamic" : "manual",
     fingerprint: await digest(JSON.stringify([info, client?.client_id])),
   }
-  return { info, client, oauth, registeredScope }
+  return { info, client, oauth, registeredScope, registration }
 }
 
 export async function beginLogin(

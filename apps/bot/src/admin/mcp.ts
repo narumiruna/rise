@@ -329,14 +329,11 @@ export class McpServers {
     ...[rejected, status, retry, requestedScope]: Parameters<McpRecover>
   ) {
     if (!server.grant || !allowed()) return
-    return this.#login.token(
-      server,
-      server.grant,
-      allowed,
-      rejected,
-      status === 401 && retry,
-      requestedScope,
-    )
+    if (status === 403) {
+      this.#login.requireConsent(server.grant, rejected, requestedScope)
+      return
+    }
+    return this.#login.token(server, server.grant, allowed, rejected, retry)
   }
 
   #status(server: Stored) {

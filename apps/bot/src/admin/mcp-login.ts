@@ -9,6 +9,7 @@ import {
   finishLogin,
   McpFailure,
   type Pending,
+  type PublicRegistration,
   proposal,
   RejectedClient,
   refreshLogin,
@@ -27,7 +28,7 @@ type Flow = Server & {
   origin: string
   path: string
   cancel?: string
-  publicRegistration?: string
+  publicRegistration?: PublicRegistration
   reusedSlot?: string
   stateHash?: string
   draft?: string
@@ -156,11 +157,14 @@ export class McpLogin {
       throw new McpFailure("authentication", 502)
     })
     const flow = this.#flows.find((f) => f.id === server.id && f.endpoint === endpoint)
-    const reuse =
+    const registration =
       flow?.publicRegistration &&
-      this.#valid(admin, flow) &&
-      flow.publicRegistration === (await digest(JSON.stringify(info)))
-    return proposal(info, client, reuse ? flow.grant.clientId : undefined, saved)
+      !flow.draft &&
+      (flow.revision ?? "") === (server.revision ?? "") &&
+      this.#valid(admin, flow)
+        ? { ...flow.publicRegistration, clientId: flow.grant.clientId }
+        : undefined
+    return proposal(info, client, registration, saved)
   }
 
   async start(
@@ -188,9 +192,7 @@ export class McpLogin {
       const sealed = await this.box.seal(JSON.stringify(pending), binding(input, grant, "pending"))
       const stateHash = await digest(state)
       const publicRegistration =
-        !prior && !input.clientId && !pending.clientInformation.client_secret
-          ? await digest(JSON.stringify(plan.info))
-          : undefined
+        !input.clientId && !pending.clientInformation.client_secret ? plan.registration : undefined
       check(live())
       this.clear(id)
       const cancel = crypto.randomUUID()
@@ -204,7 +206,7 @@ export class McpLogin {
         origin: admin.origin,
         stateHash,
         publicRegistration,
-        reusedSlot: plan.client && !input.clientId ? prior?.slot : undefined,
+        reusedSlot: plan.client && !plan.registration && !input.clientId ? prior?.slot : undefined,
         path: new URL(pending.redirectUrl).pathname,
         expires: Date.now() + 600000,
       })
@@ -259,6 +261,24 @@ export class McpLogin {
     }
   }
 
+  // Consent belongs to the grant, not a token version. A concurrent refresh
+  // can rotate the credentials but cannot grant the missing permissions.
+  requireConsent({ slot }: Grant, rejected: string, scope?: string) {
+    const record = this.kv.get<Record>(slot)
+    check(record, "authentication", 502)
+    this.kv.put(slot, {
+      ...record,
+      reconnect: true,
+      requestedScope:
+        scope &&
+        scope.length <= 2048 &&
+        /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(scope) &&
+        !scope.includes(rejected)
+          ? scope
+          : undefined,
+    })
+  }
+
   needsScope(grant: Grant) {
     return !!this.kv.get<Record>(grant.slot)?.requestedScope
   }
@@ -278,7 +298,6 @@ export class McpLogin {
     allowed: () => boolean,
     rejected?: string,
     retry = true,
-    requestedScope?: string,
   ): Promise<string> {
     const { slot } = grant
     const record = this.kv.get<Record>(slot)
@@ -286,8 +305,10 @@ export class McpLogin {
     const credentials = await this.#open<Credentials>(server, grant, record.sealed, "grant")
     validateIssuer(credentials)
     check(allowed())
-    if (this.kv.get<Record>(slot)?.version !== record.version)
-      return this.token(server, grant, allowed, rejected, retry, requestedScope)
+    const latest = this.kv.get<Record>(slot)
+    check(latest && !latest.reconnect, "authentication", 502)
+    if (latest.version !== record.version)
+      return this.token(server, grant, allowed, rejected, retry)
     const running = this.#refresh.get(slot)
     if (running) return running
     const { access, refresh, expires } = credentials
@@ -301,11 +322,10 @@ export class McpLogin {
         // A disable keeps this slot, so persist a rotated token even if the
         // waiting turn was cancelled. Removal and replacement delete it.
         const latest = this.kv.get<Record>(slot)
-        if (latest?.version === record.version) {
-          // Refreshing an existing grant does not prove the client can sign in again.
-          if (latest.clientRejected) replacement.clientRejected = true
-          this.kv.put(slot, replacement)
-        }
+        check(latest?.version === record.version)
+        // Preserve a scope challenge or client rejection received during I/O.
+        this.kv.put(slot, { ...latest, ...replacement })
+        check(!latest.reconnect, "authentication", 502)
         return next.access
       } catch (error) {
         const latest = this.kv.get<Record>(slot)
@@ -319,14 +339,6 @@ export class McpLogin {
             version: crypto.randomUUID(),
             reconnect: true,
             clientRejected: latest.clientRejected || error instanceof RejectedClient,
-            // Keep only bounded OAuth scope tokens, never a challenge or credential.
-            requestedScope:
-              requestedScope &&
-              requestedScope.length <= 2048 &&
-              /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(requestedScope) &&
-              !requestedScope.includes(access)
-                ? requestedScope
-                : undefined,
           })
         throw error
       }

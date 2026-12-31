@@ -466,6 +466,54 @@ export function registerMcpOAuthTests({
     assert.equal(remote.exchanges, 1)
   })
 
+  test("MCP OAuth: denial reuses a public replacement only for the original session and window", async () => {
+    const post = await setup("replace-public")
+    const saved = await connect(post)
+    const login = () => start(post, saved.revision)
+    const decline = async () => {
+      const response = await login()
+      await post("/oauth/finish", { ...response, code: undefined, error: "access_denied" }, 409)
+    }
+    const rejected = await login()
+    await post("/oauth/finish", { ...rejected, code: undefined, error: "unauthorized_client" }, 502)
+    await decline()
+    assert.equal(remote.registrations.length, 2)
+    await restart(state, env, "mcp-clock")
+    const input = { ...connection, revision: saved.revision, login: true }
+    const other = await browser()
+    assert.equal((await other("/discover", input)).oauth.registration, "dynamic")
+    await advance(300)
+    await decline()
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.authorizingClient, "generated-2")
+    await advance(301)
+    const fresh = await login()
+    assert.equal(remote.registrations.length, 3)
+    await post("/oauth/finish", { ...fresh, code: undefined, error: "unauthorized_client" }, 502)
+    assert.deepEqual(await server(), saved)
+    await connect(post, saved.revision)
+    assert.equal(remote.authorizingClient, "generated-4")
+    assert.equal(remote.exchanges, 2)
+  })
+
+  test("MCP OAuth: retrying expanded consent reuses the matching replacement, not the original client", async () => {
+    const post = await setup("replace-scope")
+    const { revision } = await connect(post)
+    const input = { ...connection, revision }
+    remote.listScope = "write"
+    await post("/discover", input, 502)
+    remote.expectedScope = "read write"
+    const denied = await start(post, revision)
+    await post("/oauth/finish", { ...denied, code: undefined, error: "access_denied" }, 409)
+    remote.override = { authorization_endpoint: `${issuer}/other` }
+    assert.equal((await post("/discover", { ...input, login: true })).oauth.registration, "dynamic")
+    remote.override = undefined
+    await connect(post, revision)
+    assert.equal(remote.authorizingClient, "generated-2")
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.calls, 0)
+  })
+
   test("MCP OAuth: account switches and disconnection suppress an in-flight result", async () => {
     const post = await setup("account")
     let saved = await connect(post)
@@ -824,6 +872,61 @@ export function registerMcpOAuthTests({
     assert.match(await run(762, 725), /Found document/)
     assert.equal(remote.calls, 5)
   })
+
+  for (const timing of ["during", "after"]) {
+    test(`MCP OAuth: a scope challenge ${timing} another chat's refresh keeps both the new grant and the challenge`, async () => {
+      const post = await setup(`challenge-${timing}`)
+      const { revision } = await connect(post)
+      const chat = 784
+      const group = -785
+      await admin(chat, "approve")
+      await admin(group, "approve")
+      const expires = await (await access()).grantExpiry()
+      const update = timing === "during" ? 785 : 787
+      remote.holdCall = true
+      remote.rejectCall = 403
+      try {
+        await duringScript(
+          () => send(chat, update, scriptPrompt(update, operation)),
+          async () => {
+            remote.lifetime = 7200
+            remote.expired = `Bearer ${token(1)}`
+            if (timing === "during")
+              remote.hold = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+            const prompt = scriptPrompt(update + 1, 'return await tools.mcp_list({server:"docs"})')
+            await send(group, update + 1, `@risebot ${prompt}`)
+            if (remote.hold) {
+              await Promise.race([
+                remote.hold.started.promise,
+                wait(4000, null, { ref: false }).then(() => assert.fail("refresh not reached")),
+              ])
+            } else {
+              assert.match((await delivered(group, update + 1)).text, /lookup/)
+            }
+          },
+        )
+        if (remote.hold) {
+          for (let i = 0; i < 100 && !(await server()).reconnect; i++) await wait(10)
+          assert.ok((await server()).reconnect, "the challenge must stop new calls during refresh")
+        }
+      } finally {
+        remote.hold?.resume.resolve()
+      }
+      assert.equal((await delivered(chat, update)).text, warning)
+      if (remote.hold) await delivered(group, update + 1)
+      assert.deepEqual(remote.renewals, [refresh(1)])
+      await restart(state, env, "mcp-clock")
+      assert.ok((await (await access()).grantExpiry()) > expires + 3500000)
+      assert.ok((await server()).reconnect)
+      const { oauth } = await post("/discover", { ...connection, revision, login: true })
+      assert.equal(oauth.scope, "read write")
+      assert.equal(remote.registrations.length, 1)
+      remote.expectedScope = oauth.scope
+      await connect(post, revision)
+      assert.equal(remote.calls, 1)
+      assert.equal(remote.registrations.length, 2)
+    })
+  }
 
   test("MCP: listing alone does not produce an operation warning when the model fails", async () => {
     const post = await setup("list-only")
