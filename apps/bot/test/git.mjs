@@ -1034,7 +1034,38 @@ export function registerGitTests({
       oid,
     )
     assert.equal(stats.files, 41, stats.error)
-    assert.ok(stats.blobReads > 0 && stats.blobReads <= 2, JSON.stringify(stats))
+    assert.ok(stats.packedReads > 0 && stats.packedReads <= 2, JSON.stringify(stats))
+    assert.deepEqual(stats.changes, [])
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: a shared delta tree is resolved before parallel checkout and local status walks", async () => {
+    await setup("git-repeated-tree-delta", 8175, "workspace-seed")
+    const entries = Array.from({ length: 2048 }, (_, i) => [String(i).padStart(68, "0"), "x"])
+    const [a, b, c, d] = [2048, 256, 16, 1].map((n) => Object.fromEntries(entries.slice(0, n)))
+    const root = { a, b, c }
+    for (let i = 0; i < 1024; i++) root[`shared-${i}`] = d
+    const repo = repository(
+      root,
+      new Map([
+        [b, a],
+        [c, b],
+        [d, c],
+      ]),
+    )
+    const blob = createHash("sha1").update("blob 1\0x").digest()
+    const oid = createHash("sha1")
+      .update(`tree 96\x00100644 ${entries[0][0]}\0`)
+      .update(blob)
+      .digest("hex")
+    serve(repo.respond)
+    const stats = await (await session(8175)).checkoutStats(
+      { url: `${url}.git`, dir: "/workspace/demo" },
+      oid,
+    )
+    assert.equal(stats.files, 3344, stats.error)
+    assert.ok(stats.packedReads > 0 && stats.packedReads <= 2, JSON.stringify(stats))
+    assert.deepEqual(stats.changes, [])
     assert.deepEqual(traffic, transfer)
   })
 
@@ -1145,6 +1176,38 @@ export function registerGitTests({
     )
     assert.deepEqual(output(changes), ["extra", "file-0"])
     assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: workspace grep bounds retained rows across large clones and keeps pagination", async () => {
+    const id = 8176
+    await setup("git-large-grep", id, "workspace-seed")
+    for (let n = 0; n < 3; n++) {
+      const files = { "first.txt": "short\n".repeat(40) }
+      for (let i = 0; i < 11; i++) files[`long-${i}`] = `large-${n}-${i}`.padEnd(4 * MiB, "x")
+      const repo = repository(files)
+      const dir = `/workspace/repo-${n}`
+      serve(repo.respond)
+      await send(
+        id,
+        n + 1,
+        scriptPrompt(n + 1, `return ${cloneCall({ url, dir })}`, ` clone ${url}`),
+      )
+      cloned((await delivered(id, n + 1, 35000)).text, dir, repo)
+    }
+    const stats = await (await session(id)).grepStats("large-")
+    assert.ok(stats.peak > 0 && stats.peak <= 4, JSON.stringify(stats))
+    assert.deepEqual(stats.failed, [true, true])
+    const result = output(
+      await run(
+        id,
+        4,
+        `const args={query:"short",include:"**/first.txt"}
+      const a=JSON.parse(await tools.grep(args))
+      const b=JSON.parse(await tools.grep({...args,offset:a.nextOffset}))
+      return [a.count,a.nextOffset,b.matches[0].line,b.matches[8].path,b.matches[8].line]`,
+      ),
+    )
+    assert.deepEqual(result, [32, 32, 33, "/workspace/repo-1/first.txt", 1])
   })
 
   test("Git: bound overlapping grep context before serializing cloned lines", async () => {

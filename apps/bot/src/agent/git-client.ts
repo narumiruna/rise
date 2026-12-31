@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer"
+import { deflateSync } from "node:zlib"
 import type { Workspace } from "@cloudflare/computer"
 import { createGitClient, type GitClient } from "@cloudflare/computer/git"
 import { checkPack, packLimits } from "./git-pack"
@@ -108,17 +109,35 @@ function transport(download?: Download): typeof fetch {
 
 // Even clone({ paths: [] }) walks the top-level directories. Validate the
 // expanded tree when Computer writes the pack index, before that first walk.
-async function inspectTree(client: GitClient, dir: string, target: string, signal: AbortSignal) {
+async function inspectTree(
+  client: GitClient,
+  dir: string,
+  { request, signal }: Download,
+  fullTrees: Set<string>,
+  saveTree: (oid: string, content: Buffer) => void,
+) {
   const head = await client.revParse({ dir, ref: "refs/remotes/origin/HEAD" })
   const files = new Set<string>()
   const blobs = new Map<string, { size: number; paths: { path: string; mode: number }[] }>()
   let bytes = 0
   let entries = 0
   async function visit(ref: string, prefix: string) {
+    // A small subtree can have a large delta base. Save a standard loose
+    // tree once so both checkout and future status walks skip that base.
+    if (prefix && !fullTrees.has(ref)) {
+      check(/^[0-9a-f]{40}$/.test(ref))
+      const object = await client.catFile({ dir, oid: ref })
+      check(object.type === "tree")
+      const header = Buffer.from(`tree ${object.bytes.length}\0`)
+      saveTree(ref, deflateSync(Buffer.concat([header, object.bytes])))
+      fullTrees.add(ref)
+    }
     for (const entry of await client.lsTree({ dir, ref })) {
       signal.throwIfAborted()
       const path = prefix + entry.path
-      check(++entries <= 8192 && validPart(entry.path) && target.length + 1 + path.length <= 512)
+      check(
+        ++entries <= 8192 && validPart(entry.path) && request.dir.length + 1 + path.length <= 512,
+      )
       if (entry.mode === "040000") {
         await visit(entry.oid, `${path}/`)
       } else {
@@ -146,6 +165,7 @@ async function inspectTree(client: GitClient, dir: string, target: string, signa
 // seam, not a shell. This root is either new staging or a published checkout.
 function scopedClient(ws: Workspace, dir: string, download?: Download) {
   let tree: Awaited<ReturnType<typeof inspectTree>> | undefined
+  let fullTrees: Set<string> | undefined
   const sizes = new Map<string, number>()
   let bytes = 0
   function path(p: string) {
@@ -199,14 +219,20 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           const pack = relative.startsWith(".git/objects/pack/")
           if (pack && p.endsWith(".pack")) {
             check(typeof data !== "string")
-            checkPack(data)
+            fullTrees = checkPack(data)
           }
           fs.writeFileSync(p, data, options)
           sizes.set(p, size)
           bytes = next
           if (pack && p.endsWith(".idx")) {
-            check(!tree)
-            tree = await inspectTree(client, dir, download.request.dir, download.signal)
+            check(!tree && fullTrees)
+            tree = await inspectTree(client, dir, download, fullTrees, (oid, content) => {
+              const folder = path(`${dir}/.git/objects/${oid.slice(0, 2)}`)
+              bytes += content.length
+              check(bytes <= download.capacity)
+              fs.mkdirSync(folder, { recursive: true })
+              fs.writeFileSync(`${folder}/${oid.slice(2)}`, content)
+            })
             bytes += tree.bytes
             check(bytes <= download.capacity)
           }

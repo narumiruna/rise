@@ -9,20 +9,31 @@ const packet = (data) => {
 }
 
 // Git smart HTTP v0. Only the tip commit is packed; its parent is beyond depth 1.
-export function repository(files = { "README.md": "Rise fixture\n" }) {
+export function repository(files = { "README.md": "Rise fixture\n" }, treeBases = new Map()) {
   const objects = new Map()
+  const trees = new Map()
+  function size(n) {
+    const out = []
+    while (n >= 128) {
+      out.push((n & 127) | 128)
+      n >>>= 7
+    }
+    return [...out, n]
+  }
   function object(type, data, base) {
     const content = Buffer.from(data)
     const id = hash(Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content]))
     if (objects.has(id.toString("hex"))) return id
     if (base) {
-      // REF_DELTA: copy the first 192 KiB of a 4 MiB base in one operation.
-      assert.equal(base.length, 4 * 1024 * 1024)
-      assert.equal(content.length, 192 * 1024)
-      assert.ok(base.subarray(0, content.length).equals(content))
-      const copy = Buffer.from([128, 128, 128, 2, 128, 128, 12, 0xc0, 3])
-      const ref = object("blob", base)
-      objects.set(id.toString("hex"), Buffer.concat([Buffer.from([0x79]), ref, deflateSync(copy)]))
+      // REF_DELTA: copy a prefix of a previously encoded blob or tree.
+      const n = content.length
+      assert.ok(n > 0 && n <= 0xffffff && base.subarray(0, n).equals(content))
+      const copy = Buffer.from([...size(base.length), ...size(n), 0xf0, n, n >>> 8, n >>> 16])
+      const ref = object(type, base)
+      objects.set(
+        id.toString("hex"),
+        Buffer.concat([Buffer.from([0x70 | copy.length]), ref, deflateSync(copy)]),
+      )
       return id
     }
     const tag = { commit: 1, tree: 2, blob: 3 }[type]
@@ -45,7 +56,11 @@ export function repository(files = { "README.md": "Rise fixture\n" }) {
           : ["40000", tree(entry)]
       items.push(Buffer.from(`${mode} ${name}\0`), id)
     }
-    return object("tree", Buffer.concat(items))
+    const content = Buffer.concat(items)
+    trees.set(entries, content)
+    const base = trees.get(treeBases.get(entries))
+    if (treeBases.has(entries)) assert.ok(base)
+    return object("tree", content, base)
   }
   const root = tree(files).toString("hex")
   const who = "Rise Test <test@example.org> 1700000000 +0000"

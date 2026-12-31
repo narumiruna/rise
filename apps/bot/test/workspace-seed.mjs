@@ -7,7 +7,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { checkout, localGit } from "../src/agent/git-client.ts"
 import { defaultModel } from "../src/agent/models.ts"
 import { directoryFor, Repositories, stage, workspacePath } from "../src/agent/repositories.ts"
-import { selectStore } from "../src/agent/workspace.ts"
+import { selectStore, workspaceTools } from "../src/agent/workspace.ts"
 import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
 export { default } from "../src/index.ts"
@@ -125,7 +125,8 @@ export class ChatSession extends Session {
     const workspace = new Workspace({ storage: this.ctx.storage })
     const fs = workspace.provider()
     const dir = stage(0)
-    const stats = { rootReads: 0, blobReads: 0, files: null }
+    const stats = { rootReads: 0, packedReads: 0, files: null }
+    const guard = new AbortController()
     const list = fs.readdirSync.bind(fs)
     fs.readdirSync = (path, options) => {
       if (path === dir) stats.rootReads++
@@ -133,10 +134,10 @@ export class ChatSession extends Session {
     }
     // Computer looks for a loose object before each packed object read.
     if (oid) {
-      const blob = `${dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+      const loose = `${dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
       const read = fs.readFileSync.bind(fs)
       fs.readFileSync = (path, options) => {
-        if (path === blob) stats.blobReads++
+        if (path === loose && !fs.existsSync(path) && ++stats.packedReads > 2) guard.abort()
         return read(path, options)
       }
     }
@@ -145,15 +146,43 @@ export class ChatSession extends Session {
         request,
         permitted: async () => true,
         capacity: 256 * 1024 * 1024,
-        signal: AbortSignal.timeout(30000),
+        signal: AbortSignal.any([guard.signal, AbortSignal.timeout(30000)]),
       })
       stats.files = result.files
+      stats.changes = await localGit(workspace, dir).status({ dir })
     } catch (err) {
       stats.error = err.message
     } finally {
       await workspace.fs.rm(dir, { recursive: true, force: true })
     }
     return stats
+  }
+
+  async grepStats(query) {
+    const repos = new Repositories(this.ctx.storage)
+    const job = {
+      destination: JSON.stringify([defaultModel.provider, null, 0]),
+      permitted: async () => true,
+    }
+    const tool = workspaceTools(repos, () => job).find((item) => item.name === "grep")
+    const fs = repos.workspace.fs
+    const grep = fs.grep.bind(fs)
+    let peak = 0
+    let active = 0
+    fs.grep = async (pattern, dir, options) => {
+      active += options.limit
+      peak = Math.max(peak, active)
+      try {
+        // Fail before collecting a page that could exceed Worker memory.
+        if (active > 4) throw new Error("Too many rows in flight")
+        return await grep(pattern, dir, options)
+      } finally {
+        active -= options.limit
+      }
+    }
+    const search = () => tool.execute({ query }, { callId: "test" }, {})
+    const results = await Promise.all([search(), search()])
+    return { peak, failed: results.map((r) => r.isError === true) }
   }
 
   stagedFiles() {

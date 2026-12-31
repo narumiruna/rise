@@ -130,17 +130,28 @@ function scopedTools(repos: Repositories, destination: string, analysis?: string
       if (options?.regex) throw new Error("Use literal search")
       const dir = physical(path)
       const exclude = repos.exclusions(dir, directory, options?.exclude)
-      const matches = await fs.grep(pattern, dir, { ...options, exclude })
-      // Computer stringifies the whole page, duplicating overlapping context.
-      // Its last lookahead row only determines whether nextOffset is present.
-      const count = Math.min(matches.length, (options?.limit ?? 33) - 1)
+      // Computer collects complete lines before returning. A single match can
+      // hold a 4 MiB file, so never collect the full 33-row page at once.
+      const total = options?.limit ?? 33
+      const matches: Awaited<ReturnType<typeof fs.grep>> = []
       let budget = maxBytes
-      for (const match of matches.slice(0, count)) {
-        budget -= Buffer.byteLength(match.text)
-        for (const line of match.context ?? []) budget -= Buffer.byteLength(line.text)
-        if (budget < 0) throw new Error(largeSearchPage)
+      while (matches.length < total) {
+        const limit = Math.min(4, total - matches.length)
+        const offset = (options?.offset ?? 0) + matches.length
+        const batch = await fs.grep(pattern, dir, { ...options, exclude, offset, limit })
+        for (const match of batch) {
+          // The last row is only a lookahead for nextOffset.
+          if (matches.length === total - 1)
+            return [...matches, visible({ ...match, text: "", context: undefined })]
+          budget -= Buffer.byteLength(match.text)
+          for (const line of match.context ?? []) budget -= Buffer.byteLength(line.text)
+          if (budget < 0) throw new Error(matches.length ? largeSearchPage : "Match exceeds 32 KiB")
+          // Detach short slices from the SDK's potentially large input strings.
+          matches.push(structuredClone(visible(match)))
+        }
+        if (batch.length < limit) break
       }
-      return matches.map(visible)
+      return matches
     },
   }
   const tools = createPiTools({ workspace: { fs: files }, ...limits })
@@ -210,6 +221,7 @@ export function workspaceTools(repos: Repositories, current: () => WorkspaceJob 
     }
   }
   let cached: ReturnType<typeof scopedTools> | undefined
+  let pendingSearch = Promise.resolve()
   const tools = declarations.map(
     ({ name, description, parameters }): ToolRegistration => ({
       name,
@@ -234,7 +246,16 @@ export function workspaceTools(repos: Repositories, current: () => WorkspaceJob 
         // Limit matches before the search constructs or serializes a page.
         if (name === "grep" && typeof input.limit === "number" && input.limit > 32)
           throw new Error("Request up to 32 matches per page")
+        const turn = name === "grep" ? Promise.withResolvers<void>() : undefined
         try {
+          if (turn) {
+            const previous = pendingSearch
+            pendingSearch = turn.promise
+            await previous
+            abortSignal?.throwIfAborted()
+            if (job !== current() || !(await job.permitted()) || job !== current())
+              throw new Error()
+          }
           if (!analysis) await workspace.fs.mkdir(directory, { recursive: true })
           if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
           const result = await boundedResult(execute, name, api.callId, input, abortSignal)
@@ -244,6 +265,8 @@ export function workspaceTools(repos: Repositories, current: () => WorkspaceJob 
           }
         } catch {
           abortSignal?.throwIfAborted()
+        } finally {
+          turn?.resolve()
         }
         // The filesystem's raw errors can contain physical paths.
         const hint =

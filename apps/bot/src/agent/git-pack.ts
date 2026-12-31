@@ -61,7 +61,9 @@ function deltaSize(data: Buffer, baseSize?: number) {
   return size
 }
 
-export function checkPack(bytes: Uint8Array): void {
+// Full trees can be read directly. A delta tree needs its own copy before
+// the SDK starts walking directories in parallel.
+export function checkPack(bytes: Uint8Array): Set<string> {
   try {
     if (bytes.length < 32 || bytes.length > packLimits.bytes) throw new Error()
     const pack = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length - 20)
@@ -74,6 +76,7 @@ export function checkPack(bytes: Uint8Array): void {
       throw new Error()
     if (!createHash("sha1").update(pack).digest().equals(bytes.subarray(-20))) throw new Error()
 
+    const trees = new Set<string>()
     const sizes = new Map<number, number>()
     let remaining = packLimits.expandedBytes
     let offset = 12
@@ -117,9 +120,12 @@ export function checkPack(bytes: Uint8Array): void {
         remaining -= size
         if (remaining < 0) throw new Error()
       }
+      if (type === 2)
+        trees.add(createHash("sha1").update(`tree ${size}\0`).update(buffer).digest("hex"))
       sizes.set(start, size)
     }
     if (offset !== pack.length) throw new Error()
+    return trees
   } catch {
     throw new Error("Invalid or oversized Git pack")
   }
