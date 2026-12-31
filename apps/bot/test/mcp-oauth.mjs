@@ -605,6 +605,111 @@ export function registerMcpOAuthTests({
     assert.deepEqual(remote.renewals, [refresh(1)])
   })
 
+  test("MCP OAuth: authorization callback rejection replaces a manual client without disconnecting", async () => {
+    const post = await setup("callback-client")
+    remote.manual = true
+    remote.client = true
+    const saved = await connect(post, undefined, { clientId: "manual", clientSecret: secret })
+    const input = { ...connection, revision: saved.revision }
+    const review = async () => (await post("/discover", { ...input, login: true })).oauth
+    const before = await review()
+    assert.equal(before.registration, "registered")
+    const response = await start(post, saved.revision)
+    const rejected = { ...response, code: undefined, error: "unauthorized_client" }
+    const other = await browser()
+    await other("/oauth/finish", rejected, 409)
+    assert.equal((await review()).registration, "registered")
+    const failure = await post("/oauth/finish", rejected, 502)
+    assert.equal(failure.error, "authentication")
+    await post("/oauth/finish", response, 409)
+    assert.equal(remote.exchanges, 1)
+    assert.deepEqual(await server(), saved)
+    assert.equal((await review()).registration, "manual")
+    await post("/oauth/start", { ...input, fingerprint: before.fingerprint }, 409)
+
+    // The existing grant can still rotate tokens while a replacement is pending.
+    remote.expired = `Bearer ${token(1)}`
+    await post("/discover", input)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    await restart(state, env, "mcp-clock")
+    assert.equal((await review()).registration, "manual")
+    assert.equal((await server()).revision, saved.revision)
+    remote.clientSecret = "mock-mcp-new-secret"
+    const updated = await connect(post, saved.revision, {
+      clientId: "manual",
+      clientSecret: remote.clientSecret,
+    })
+    assert.notEqual(updated.revision, saved.revision)
+    assert.ok(updated.enabled && !updated.reconnect)
+    assert.equal(remote.exchanges, 2)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: authorization callback rejection discards a new or saved dynamic client", async () => {
+    const post = await setup("callback-registration")
+    const first = await start(post)
+    await post("/oauth/finish", { ...first, code: undefined, error: "invalid_client" }, 502)
+    assert.equal(remote.exchanges, 0)
+    const saved = await connect(post)
+    assert.equal(remote.registrations.length, 2)
+    const retry = await start(post, saved.revision)
+    await post("/oauth/finish", { ...retry, code: undefined, error: "unauthorized_client" }, 502)
+    assert.equal(remote.exchanges, 1)
+    assert.deepEqual(await server(), saved)
+    await connect(post, saved.revision)
+    assert.equal(remote.registrations.length, 3)
+    assert.equal(remote.authorizingClient, "generated-3")
+  })
+
+  test("MCP OAuth: a late refresh cannot undo client rejection or hide required scopes", async () => {
+    const post = await setup("callback-rotation")
+    const { revision } = await connect(post)
+    const input = { ...connection, revision }
+    const retry = await start(post, revision)
+    remote.expired = `Bearer ${token(1)}`
+    remote.hold = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+    const refreshing = post("/discover", input)
+    try {
+      await Promise.race([
+        remote.hold.started.promise,
+        wait(4000, null, { ref: false }).then(() => assert.fail("refresh not reached")),
+      ])
+      await post("/oauth/finish", { ...retry, code: undefined, error: "unauthorized_client" }, 502)
+    } finally {
+      remote.hold.resume.resolve()
+    }
+    await refreshing
+    assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(2)}`)
+    const review = async () => (await post("/discover", { ...input, login: true })).oauth
+    assert.equal((await review()).registration, "dynamic")
+    remote.listScope = "write"
+    await post("/discover", input, 502)
+    assert.equal((await review()).scope, "read write")
+    remote.expectedScope = "read write"
+    await connect(post, revision)
+    assert.equal(remote.registrations[1].scope, remote.expectedScope)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: denial or an invalid callback cannot invalidate a registered client", async () => {
+    const post = await setup("callback-validation")
+    const saved = await connect(post)
+    for (const change of [
+      { code: undefined, error: "access_denied" },
+      { code: undefined, error: "unauthorized_client", iss: undefined },
+      { code: undefined, error: "unauthorized_client", iss: docs },
+      { error: "unauthorized_client" },
+    ]) {
+      const response = await start(post, saved.revision)
+      await post("/oauth/finish", { ...response, ...change }, 409)
+      await post("/oauth/finish", response, 409)
+      assert.deepEqual(await server(), saved)
+    }
+    assert.equal(remote.exchanges, 1)
+    await connect(post, saved.revision)
+    assert.equal(remote.registrations.length, 1)
+  })
+
   test("MCP OAuth: a rejected registration is not reused after a failed exchange", async () => {
     const post = await setup("exchange-client")
     remote.exchangeError = "invalid_client"

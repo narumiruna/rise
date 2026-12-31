@@ -33,10 +33,13 @@ export class RejectedClient extends McpFailure {
   }
 }
 
+function checkClient(code: string) {
+  if (code === "invalid_client" || code === "unauthorized_client") throw new RejectedClient()
+}
+
 function tokenFailure(error: unknown): never {
   if (error instanceof OAuthError) {
-    if (error.code === "invalid_client" || error.code === "unauthorized_client")
-      throw new RejectedClient()
+    checkClient(error.code)
     if (error.code === "invalid_grant") throw new McpFailure("authentication", 502)
   }
   throw error
@@ -204,7 +207,7 @@ export async function proposal(
   info: Issuer,
   prior?: Credentials,
   registeredId?: string,
-  requestedScope?: string,
+  status?: { requestedScope?: string; clientRejected?: boolean },
 ) {
   const { metadata, resource, redirectUrl } = info
   let client =
@@ -221,8 +224,8 @@ export async function proposal(
   // A challenge can change the consent proposal, never the live grant or a refresh.
   let registeredScope: string | undefined
   if (prior && client === prior.clientInformation) {
-    if (requestedScope) {
-      const scopes = [info.scope, prior.scope, requestedScope]
+    if (status?.requestedScope) {
+      const scopes = [info.scope, prior.scope, status.requestedScope]
         .flatMap((s) => s.split(" "))
         .filter(Boolean)
       const scope = [...new Set(scopes)].join(" ")
@@ -232,7 +235,7 @@ export async function proposal(
     // No registration metadata for a manual or legacy client: only assume
     // scopes from its last consent. Offer replacement before expanding them.
     registeredScope = prior.registeredScope ?? prior.scope
-    if (!covers(registeredScope, info.scope)) client = undefined
+    if (status?.clientRejected || !covers(registeredScope, info.scope)) client = undefined
   }
   const oauth: McpOAuthInfo = {
     oauthOrigins: info.oauthOrigins,
@@ -352,14 +355,17 @@ function basicAuthentication({ clientInformation, metadata }: Client) {
 // invalid code exchange; the transport helper can replay a dispatched call.
 export async function finishLogin(
   { codeVerifier, ...client }: Pending,
-  code: string,
-  iss: string | undefined,
+  { code, iss, error }: { code?: string; iss?: string; error?: string },
   current: () => boolean,
 ) {
   const origins = validateIssuer(client)
   const { metadata } = client
   if (iss !== undefined || metadata.authorization_response_iss_parameter_supported)
     check(iss === metadata.issuer, "expired")
+  // A provider can reject the client before issuing a code. Consent denial
+  // and malformed replies must not mark a working registration as rejected.
+  if (error !== undefined && code === undefined) checkClient(error)
+  check(error === undefined && code, "expired")
   const tokens = await exchangeAuthorizationCode(metadata.issuer, {
     ...client,
     addClientAuthentication: basicAuthentication(client),

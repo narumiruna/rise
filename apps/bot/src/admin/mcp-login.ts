@@ -155,13 +155,12 @@ export class McpLogin {
       if (error instanceof McpFailure || error?.name === "TimeoutError") throw error
       throw new McpFailure("authentication", 502)
     })
-    if (saved?.clientRejected) return proposal(info)
     const flow = this.#flows.find((f) => f.id === server.id && f.endpoint === endpoint)
     const reuse =
       flow?.publicRegistration &&
       this.#valid(admin, flow) &&
       flow.publicRegistration === (await digest(JSON.stringify(info)))
-    return proposal(info, client, reuse ? flow.grant.clientId : undefined, saved?.requestedScope)
+    return proposal(info, client, reuse ? flow.grant.clientId : undefined, saved)
   }
 
   async start(
@@ -229,13 +228,13 @@ export class McpLogin {
     this.kv.put(flowsKey, this.#flows)
     const current = () => this.#valid(admin, flow) && allowed(flow)
     try {
-      check(current() && data.error === undefined && data.code, "expired")
+      check(current(), "expired")
       const { grant } = flow
       const record = this.kv.get<Record>(grant.slot)
       check(record, "expired")
       const pending = await this.#open<Pending>(flow, grant, record.sealed, "pending")
-      check(pending.redirectUrl === admin.origin + data.path, "expired")
-      const credentials = await finishLogin(pending, data.code, data.iss, current)
+      check(current() && pending.redirectUrl === admin.origin + data.path, "expired")
+      const credentials = await finishLogin(pending, data, current)
       const next = await this.#seal(flow, grant, credentials)
       check(current(), "expired")
       delete flow.cancel
@@ -301,19 +300,25 @@ export class McpLogin {
         const replacement = await this.#seal(server, grant, next)
         // A disable keeps this slot, so persist a rotated token even if the
         // waiting turn was cancelled. Removal and replacement delete it.
-        if (this.kv.get<Record>(slot)?.version === record.version) this.kv.put(slot, replacement)
+        const latest = this.kv.get<Record>(slot)
+        if (latest?.version === record.version) {
+          // Refreshing an existing grant does not prove the client can sign in again.
+          if (latest.clientRejected) replacement.clientRejected = true
+          this.kv.put(slot, replacement)
+        }
         return next.access
       } catch (error) {
+        const latest = this.kv.get<Record>(slot)
         if (
           error instanceof McpFailure &&
           error.code === "authentication" &&
-          this.kv.get<Record>(slot)?.version === record.version
+          latest?.version === record.version
         )
           this.kv.put(slot, {
-            ...record,
+            ...latest,
             version: crypto.randomUUID(),
             reconnect: true,
-            clientRejected: error instanceof RejectedClient,
+            clientRejected: latest.clientRejected || error instanceof RejectedClient,
             // Keep only bounded OAuth scope tokens, never a challenge or credential.
             requestedScope:
               requestedScope &&
