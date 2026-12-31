@@ -11,9 +11,20 @@ const packet = (data) => {
 // Git smart HTTP v0. Only the tip commit is packed; its parent is beyond depth 1.
 export function repository(files = { "README.md": "Rise fixture\n" }) {
   const objects = new Map()
-  function object(type, data) {
+  function object(type, data, base) {
     const content = Buffer.from(data)
     const id = hash(Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content]))
+    if (objects.has(id.toString("hex"))) return id
+    if (base) {
+      // REF_DELTA: copy the first 192 KiB of a 4 MiB base in one operation.
+      assert.equal(base.length, 4 * 1024 * 1024)
+      assert.equal(content.length, 192 * 1024)
+      assert.ok(base.subarray(0, content.length).equals(content))
+      const copy = Buffer.from([128, 128, 128, 2, 128, 128, 12, 0xc0, 3])
+      const ref = object("blob", base)
+      objects.set(id.toString("hex"), Buffer.concat([Buffer.from([0x79]), ref, deflateSync(copy)]))
+      return id
+    }
     const tag = { commit: 1, tree: 2, blob: 3 }[type]
     const header = [(tag << 4) | (content.length & 15)]
     for (let size = content.length >>> 4; size; size >>>= 7) {
@@ -28,7 +39,7 @@ export function repository(files = { "README.md": "Rise fixture\n" }) {
     for (const name of Object.keys(entries).sort()) {
       const entry = entries[name]
       const [mode, id] = Array.isArray(entry)
-        ? [entry[0], object("blob", entry[1])]
+        ? [entry[0], object("blob", entry[1], entry[2])]
         : typeof entry === "string" || Buffer.isBuffer(entry)
           ? ["100644", object("blob", entry)]
           : ["40000", tree(entry)]

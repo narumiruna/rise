@@ -4,7 +4,7 @@ import { createModels } from "@earendil-works/pi-ai/models"
 import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
-import { localGit } from "../src/agent/git-client.ts"
+import { checkout, localGit } from "../src/agent/git-client.ts"
 import { defaultModel } from "../src/agent/models.ts"
 import { directoryFor, Repositories, stage, workspacePath } from "../src/agent/repositories.ts"
 import { selectStore } from "../src/agent/workspace.ts"
@@ -119,6 +119,41 @@ export class ChatSession extends Session {
       job.repo = { ...request, ...repo, branch: "main" }
     }
     storage.kv.put("git-job", job)
+  }
+
+  async checkoutStats(request, oid) {
+    const workspace = new Workspace({ storage: this.ctx.storage })
+    const fs = workspace.provider()
+    const dir = stage(0)
+    const stats = { rootReads: 0, blobReads: 0, files: null }
+    const list = fs.readdirSync.bind(fs)
+    fs.readdirSync = (path, options) => {
+      if (path === dir) stats.rootReads++
+      return list(path, options)
+    }
+    // Computer looks for a loose object before each packed object read.
+    if (oid) {
+      const blob = `${dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+      const read = fs.readFileSync.bind(fs)
+      fs.readFileSync = (path, options) => {
+        if (path === blob) stats.blobReads++
+        return read(path, options)
+      }
+    }
+    try {
+      const result = await checkout(workspace, dir, {
+        request,
+        permitted: async () => true,
+        capacity: 256 * 1024 * 1024,
+        signal: AbortSignal.timeout(30000),
+      })
+      stats.files = result.files
+    } catch (err) {
+      stats.error = err.message
+    } finally {
+      await workspace.fs.rm(dir, { recursive: true, force: true })
+    }
+    return stats
   }
 
   stagedFiles() {

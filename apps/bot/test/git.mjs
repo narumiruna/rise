@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { repository } from "./git-server.mjs"
@@ -340,7 +340,7 @@ export function registerGitTests({
     const id = 8171
     await setup("git-checkout-batch", id, "workspace-seed")
     const chat = await session(id)
-    // Selecting "a" on its own would match all 513 files in Computer.
+    // The first file is a prefix of every other file. It must not pull in the next batch.
     const files = { a: "prefix" }
     for (let i = 0; i < 512; i++) files[`a-${String(i).padStart(3, "0")}`] = "sample"
     serve(repository(files).respond)
@@ -1002,6 +1002,64 @@ export function registerGitTests({
     await empty(id, 4)
     serve()
     cloned(await clone(id, 5))
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: reject repeated oversized trees before the first worktree walk", async () => {
+    await setup("git-repeated-tree", 8172, "workspace-seed")
+    const subtree = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`file-${i}`, "x"]))
+    const repo = repository(
+      Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`d${i}`, subtree])),
+    )
+    serve(repo.respond)
+    const stats = await (await session(8172)).checkoutStats({
+      url: `${url}.git`,
+      dir: "/workspace/demo",
+    })
+    assert.equal(stats.files, null)
+    assert.equal(stats.rootReads, 0)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: repeated delta-backed files share the same blob read during checkout", async () => {
+    await setup("git-repeated-delta", 8173, "workspace-seed")
+    const base = Buffer.alloc(4 * MiB, 97)
+    const copy = base.subarray(0, 192 * 1024)
+    const oid = createHash("sha1").update(`blob ${copy.length}\0`).update(copy).digest("hex")
+    const files = {}
+    for (let i = 0; i < 40; i++) files[`copy-${i}`] = ["100644", copy, base]
+    serve(repository({ base, ...files }).respond)
+    const stats = await (await session(8173)).checkoutStats(
+      { url: `${url}.git`, dir: "/workspace/demo" },
+      oid,
+    )
+    assert.equal(stats.files, 41, stats.error)
+    assert.ok(stats.blobReads > 0 && stats.blobReads <= 2, JSON.stringify(stats))
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: large files with overlapping name prefixes can span checkout batches", async () => {
+    const id = 8174
+    await setup("git-prefix-files", id)
+    const repo = repository({
+      a: Buffer.alloc(4 * MiB, 97),
+      "a.bin": Buffer.alloc(4 * MiB, 98),
+      "a.bin.md5": "checksum",
+      "a.sha1": ["100755", "executable"],
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const value = output(
+      await run(
+        id,
+        2,
+        `const dir="/workspace/demo"
+      return [JSON.parse(await tools.git_status({dir})).clean,
+        (await tools.read({path:dir+"/a.bin.md5"})).trim(),
+        (await tools.read({path:dir+"/a.sha1"})).trim()]`,
+      ),
+    )
+    assert.deepEqual(value, [true, "checksum", "executable"])
     assert.deepEqual(traffic, transfer)
   })
 

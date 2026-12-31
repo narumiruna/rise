@@ -106,12 +106,12 @@ function transport(download?: Download): typeof fetch {
   }
 }
 
-// Check the entire checkout before the SDK schedules parallel writes. A single
-// packed blob or tree can occur many times in the working directory.
+// Even clone({ paths: [] }) walks the top-level directories. Validate the
+// expanded tree when Computer writes the pack index, before that first walk.
 async function inspectTree(client: GitClient, dir: string, target: string, signal: AbortSignal) {
   const head = await client.revParse({ dir, ref: "refs/remotes/origin/HEAD" })
-  const files = new Map<string, number>()
-  const sizes = new Map<string, number>()
+  const files = new Set<string>()
+  const blobs = new Map<string, { size: number; paths: { path: string; mode: number }[] }>()
   let bytes = 0
   let entries = 0
   async function visit(ref: string, prefix: string) {
@@ -124,46 +124,22 @@ async function inspectTree(client: GitClient, dir: string, target: string, signa
       } else {
         check(entry.mode === "100644" || entry.mode === "100755")
         check(!files.has(path) && files.size < fileLimit)
-        const size =
-          sizes.get(entry.oid) ?? (await client.catFile({ dir, oid: entry.oid })).bytes.length
-        sizes.set(entry.oid, size)
-        bytes += size
-        check(size <= packLimits.objectBytes && bytes <= packLimits.expandedBytes)
-        files.set(path, size)
+        files.add(path)
+        let blob = blobs.get(entry.oid)
+        if (!blob) {
+          const object = await client.catFile({ dir, oid: entry.oid })
+          check(object.type === "blob" && object.bytes.length <= packLimits.objectBytes)
+          blob = { size: object.bytes.length, paths: [] }
+          blobs.set(entry.oid, blob)
+        }
+        bytes += blob.size
+        check(bytes <= packLimits.expandedBytes)
+        blob.paths.push({ path, mode: entry.mode === "100755" ? 0o755 : 0o644 })
       }
     }
   }
   await visit(head, "")
-  return { head, files, bytes }
-}
-
-// Computer 0.11.6 matches path prefixes in both directions: selecting "a"
-// also checks out every "a-..." file. Select the longest name in each
-// prefix chain and count the shorter files that come with it.
-function* batches(files: Map<string, number>) {
-  const names = [...files.keys()].sort()
-  const maxBytes = 8 * MiB
-  let paths: string[] = []
-  let bytes = 0
-  let count = 0
-  for (let i = 0; i < names.length; ) {
-    const start = i
-    let size = 0
-    do {
-      size += files.get(names[i++]) ?? 0
-    } while (names[i]?.startsWith(names[i - 1]))
-    const length = i - start
-    check(size <= maxBytes && length <= 512)
-    if (bytes + size > maxBytes || count + length > 512) {
-      yield paths
-      paths = []
-      bytes = count = 0
-    }
-    paths.push(names[i - 1])
-    count += length
-    bytes += size
-  }
-  if (paths.length) yield paths
+  return { head, files, blobs, bytes }
 }
 
 // The SDK's default VFS is not confined to a single repo. Use its adapter
@@ -216,9 +192,8 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           if (!download && p === `${dir}/.git/index`) return // Ignore stat cache refreshes on queries.
           check(download)
           const relative = p.slice(dir.length + 1)
-          const metadata = relative.startsWith(".git/")
+          check(relative.startsWith(".git/"))
           const size = Buffer.byteLength(data)
-          check(metadata || tree?.files.get(relative) === size)
           const next = bytes - (sizes.get(p) ?? 0) + size
           check(next <= download.capacity)
           const pack = relative.startsWith(".git/objects/pack/")
@@ -229,6 +204,12 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           fs.writeFileSync(p, data, options)
           sizes.set(p, size)
           bytes = next
+          if (pack && p.endsWith(".idx")) {
+            check(!tree)
+            tree = await inspectTree(client, dir, download.request.dir, download.signal)
+            bytes += tree.bytes
+            check(bytes <= download.capacity)
+          }
         },
       },
     }),
@@ -238,10 +219,7 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
     get bytes() {
       return bytes
     },
-    async inspect() {
-      check(download)
-      tree = await inspectTree(client, dir, download.request.dir, download.signal)
-      check(bytes + tree.bytes <= download.capacity)
+    get tree() {
       return tree
     },
   }
@@ -254,8 +232,6 @@ export function localGit(ws: Workspace, dir: string) {
 export async function checkout(ws: Workspace, dir: string, download: Download): Promise<Checkout> {
   const repo = scopedClient(ws, dir, download)
   const { client } = repo
-  // Fetch metadata first. Computer writes all selected files in parallel, so
-  // validate the tree and check it out in batches, not all at once.
   await client.clone({
     url: download.request.url,
     dir,
@@ -264,12 +240,36 @@ export async function checkout(ws: Workspace, dir: string, download: Download): 
     noTags: true,
     paths: [],
   })
-  const tree = await repo.inspect()
-  for (const paths of batches(tree.files)) {
-    check(await download.permitted())
-    download.signal.throwIfAborted()
-    await client.checkout({ dir, ref: "HEAD", paths })
+  const { tree } = repo
+  check(tree)
+  // Computer resolves all missing files in parallel, including their delta
+  // bases. Materialize one blob at a time and share it across matching paths.
+  const fs = ws.provider()
+  let count = 0
+  let bytes = 0
+  for (const [oid, blob] of tree.blobs) {
+    const { bytes: data } = await client.catFile({ dir, oid })
+    check(data.length === blob.size)
+    const content = Buffer.from(data.buffer, data.byteOffset, data.length)
+    for (const { path, mode } of blob.paths) {
+      if (!count || count === 512 || bytes + blob.size > 8 * MiB) {
+        check(await download.permitted())
+        count = bytes = 0
+      }
+      download.signal.throwIfAborted()
+      const full = `${dir}/${path}`
+      if (path.includes("/"))
+        fs.mkdirSync(full.slice(0, full.lastIndexOf("/")), { recursive: true })
+      fs.writeFileSync(full, content, { mode })
+      count++
+      bytes += blob.size
+    }
   }
+  // Only build the index for the files already on disk. The adapter refuses
+  // SDK writes outside .git, so a mismatch cannot trigger a second checkout.
+  check(await download.permitted())
+  download.signal.throwIfAborted()
+  await client.checkout({ dir, ref: "HEAD", paths: ["."] })
   const branch = await client.currentBranch({ dir })
   const files = await client.lsFiles({ dir })
   check(branch && tree.head === (await client.revParse({ dir, ref: "HEAD" })))
