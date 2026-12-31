@@ -35,7 +35,7 @@ function reject(status: number) {
 export async function withAdmin(
   request: Request,
   store: AdminSessions,
-  authorized: (body?: unknown) => Promise<Response>,
+  authorized: (body: unknown, session: string, allowed: () => boolean) => Promise<Response>,
 ) {
   const site = new URL(request.url)
   const { origin, pathname } = site
@@ -60,10 +60,10 @@ export async function withAdmin(
     if (request.method !== "GET" && request.headers.get("Origin") !== origin) return reject(403)
   }
   if (!authRoute) {
-    if (!request.body) return authorized()
+    if (!request.body) return authorized(undefined, id, allowed)
     const body = await readJson(request).catch(() => undefined)
     // The session or Bearer policy may have been revoked while the request was streaming.
-    return allowed() ? authorized(body) : reject(401)
+    return allowed() ? authorized(body, id, allowed) : reject(401)
   }
   if (pathname === "/api/auth/status") {
     const policy = store.policy()

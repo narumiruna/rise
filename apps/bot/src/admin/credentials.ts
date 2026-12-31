@@ -1,5 +1,6 @@
 import type { AuthOperationOptions, Credential, CredentialStore } from "@earendil-works/pi-ai"
 import type { ProviderLogin } from "@narumitw/rise-contracts"
+import { type Sealed, SecretBox } from "./secret-box"
 
 export type AuthEnv = Env & {
   ENCRYPTION_KEY?: string
@@ -7,7 +8,6 @@ export type AuthEnv = Env & {
   ANTHROPIC_API_KEY?: string
 }
 
-type Sealed = { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer }
 type Stored = { version: 1; revision: number } & (
   | { source: "secret" }
   | { source: null }
@@ -44,16 +44,14 @@ function validate(credential: Credential, source: "apiKey" | "oauth") {
 
 export class Credentials {
   #storage: DurableObjectStorage
-  #key?: Uint8Array<ArrayBuffer>
+  #box: SecretBox
   #secrets = new Map<string, string>()
   #writes = new Map<string, Promise<unknown>>()
   #unreadable = new Set<string>()
 
   constructor(storage: DurableObjectStorage, env: AuthEnv) {
     this.#storage = storage
-    const hex = env.ENCRYPTION_KEY
-    if (hex && /^[0-9a-f]{64}$/i.test(hex))
-      this.#key = Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16))
+    this.#box = new SecretBox(env.ENCRYPTION_KEY)
     if (env.OPENAI_API_KEY?.trim()) this.#secrets.set("openai", env.OPENAI_API_KEY.trim())
     if (env.ANTHROPIC_API_KEY?.trim()) this.#secrets.set("anthropic", env.ANTHROPIC_API_KEY.trim())
   }
@@ -82,7 +80,7 @@ export class Credentials {
   }
 
   get encryptionAvailable() {
-    return !!this.#key
+    return this.#box.available
   }
 
   #record(id: string): Stored | Legacy | undefined {
@@ -108,7 +106,7 @@ export class Credentials {
     } else if (
       record.source &&
       record.endpoint === endpoint &&
-      this.#key &&
+      this.#box.available &&
       !this.#unreadable.has(id)
     ) {
       source = record.source
@@ -129,11 +127,6 @@ export class Credentials {
     this.#unreadable.delete(id)
   }
 
-  #cryptoKey() {
-    if (!this.#key) throw new Error("Missing encryption key")
-    return crypto.subtle.importKey("raw", this.#key, "AES-GCM", false, ["encrypt", "decrypt"])
-  }
-
   async #seal(
     id: string,
     endpoint: string | undefined,
@@ -142,14 +135,11 @@ export class Credentials {
   ): Promise<Stored> {
     const source = credential.type === "oauth" ? "oauth" : "apiKey"
     validate(credential, source)
-    const iv = crypto.getRandomValues(new Uint8Array(12))
-    const additionalData = binding(id, endpoint, revision, source)
-    const data = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData },
-      await this.#cryptoKey(),
-      encode.encode(JSON.stringify(credential)),
+    const sealed = await this.#box.seal(
+      JSON.stringify(credential),
+      binding(id, endpoint, revision, source),
     )
-    return { version: 1, revision, source, endpoint, iv, data }
+    return { version: 1, revision, source, endpoint, ...sealed }
   }
 
   async #load(id: string, endpoint?: string): Promise<Credential | undefined> {
@@ -161,7 +151,7 @@ export class Credentials {
     if (!record.source) return
     if (record.endpoint !== endpoint || (endpoint !== undefined && record.source !== "apiKey"))
       throw new Error("Credential endpoint mismatch")
-    const { version, source, revision, iv, data } = record
+    const { version, source, revision } = record
     let credential: Credential
     try {
       // No unbound ciphertext is valid outside the old Codex storage slot.
@@ -171,12 +161,7 @@ export class Credentials {
       )
         throw new Error("Unknown credential format")
       const additionalData = version === 1 ? binding(id, endpoint, revision, source) : undefined
-      const bytes = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv, additionalData },
-        await this.#cryptoKey(),
-        data,
-      )
-      credential = JSON.parse(new TextDecoder().decode(bytes))
+      credential = JSON.parse(await this.#box.open(record, additionalData))
       validate(credential, source)
     } catch {
       // A bad encryption key is not a revoked grant. Preserve the original.

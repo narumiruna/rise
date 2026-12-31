@@ -45,7 +45,6 @@ export type AgentSettings = AgentPolicy & {
   codex: CodexStatus
   login: ProviderLogin | null
   encryptionAvailable: boolean
-  customOrigins: string[]
 }
 export type ProviderAction =
   | { action: "save"; provider: CustomProvider }
@@ -55,3 +54,75 @@ export type ProviderAction =
 
 export type Chat = { id: number; paused: boolean }
 export type Change = { id: number; action: "approve" | "pause" | "resume" | "revoke" }
+
+export type McpAuthMode = "none" | "bearer" | "oauth"
+export type McpServer = {
+  id: string
+  endpoint: string
+  revision: string
+  enabled: boolean
+  authMode: McpAuthMode
+  hasToken: boolean
+  reconnect: boolean
+  lastTest?: { at: number; count: number | null }
+}
+
+export type McpSettings = {
+  encryptionAvailable: boolean
+  servers: McpServer[]
+}
+
+export type McpConnection = {
+  id: string
+  endpoint: string
+  revision?: string
+  authMode: McpAuthMode
+  token?: string | null
+  draft?: string
+}
+
+export type McpTool = {
+  name: string
+  description: string
+  hint: "read" | "write" | "destructive" | "unknown"
+}
+
+export type McpOAuthInfo = {
+  issuer: string
+  oauthOrigins: string[]
+  redirectUrl: string
+  scope: string
+  registration: "registered" | "dynamic" | "manual"
+  fingerprint: string
+}
+
+export type McpDiscovery =
+  | { tools: McpTool[]; connection: McpConnection }
+  | { oauth: McpOAuthInfo; connection?: McpConnection }
+  | { confirmOrigin: string; oauthOrigins: string[]; connection: McpConnection }
+
+export type McpOAuthRedirect = { authorizationUrl: string; cancel: string }
+
+export type McpOAuthStart = McpConnection & {
+  oauthOrigins?: string[]
+  fingerprint: string
+  clientId?: string
+  clientSecret?: string
+}
+
+export type McpError =
+  | "invalid"
+  | "origin"
+  | "conflict"
+  | "encryption"
+  | "authentication"
+  | "registration"
+  | "expired"
+  | "timeout"
+  | "upstream"
+  | "limit"
+
+export type McpAction =
+  | ({ action: "save"; enabled: boolean } & McpConnection)
+  | { action: "toggle"; id: string; revision: string; enabled: boolean }
+  | { action: "remove"; id: string; revision: string }

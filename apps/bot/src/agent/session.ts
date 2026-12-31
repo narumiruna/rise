@@ -46,6 +46,9 @@ export class ChatSession extends DurableObject {
     // Synchronous writes and the alarm are committed before the webhook is acknowledged.
     if (action === "reset") {
       state.count = 0
+      const first = this.#first()
+      if (first) storage.kv.delete(`mcp-used:${first.id}`)
+      storage.kv.delete("mcp-dispatched")
       storage.sql.exec("DELETE FROM telegram_inbox")
       storage.sql.exec("INSERT INTO telegram_inbox (payload) VALUES (NULL)")
     } else if (action === "message") {
@@ -79,6 +82,8 @@ export class ChatSession extends DurableObject {
       if (job.payload === null || (info?.retryCount ?? 0) < 2) throw new Error("Chat job failed")
       console.error("Telegram reply failed after retries")
     }
+    this.ctx.storage.kv.delete(`mcp-used:${job.id}`)
+    this.ctx.storage.kv.delete("mcp-dispatched")
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
     // A fast reset can finish in the alarm's own millisecond. Reusing
     // that timestamp can coalesce the next wake with the current one.
@@ -96,22 +101,61 @@ export class ChatSession extends DurableObject {
     if (!token) throw new Error("Missing BOT_TOKEN")
     const access = this.env.ACCESS.getByName("admin")
     const current = () => this.#first()?.id === id
-    const permitted = async () => (await access.permitted(target.chatId, input.model)) && current()
+    // Only servers used by this turn can invalidate its answer. Keep the
+    // dependency across alarm retries and reboots, without storing credentials.
+    const used = new Set(this.ctx.storage.kv.get<string[]>(`mcp-used:${id}`))
+    const permitted = async (server?: string) => {
+      if (!current()) return false
+      if (server && !used.has(server)) {
+        used.add(server)
+        this.ctx.storage.kv.put(`mcp-used:${id}`, [...used])
+      }
+      return (await access.permitted(target.chatId, input.model, [...used])) && current()
+    }
     let answer: string | undefined
+    let stale = false
     if (await permitted()) {
       const agent = await this.#open()
-      let stale = false
-      const guard = async () => {
-        if (!(await permitted())) stale = true
+      const guard = async (server?: string) => {
+        if (!(await permitted(server))) stale = true
         return !stale
       }
-      answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)
-      if (stale || (answer && !(await permitted()))) return
+      answer = await agent.answer(
+        target.chatId,
+        updateId,
+        text,
+        input.model,
+        guard,
+        current,
+        async (server, ...args) => {
+          if (!current() || !used.has(server)) return
+          return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
+        },
+      )
     }
-    // A failed provider login can invalidate its own credential. Only the
-    // generic error may still go to the original, continuously approved chat.
-    if (!answer && (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()))
+    if (answer || used.size) {
+      const status = await access.jobStatus(target.chatId, input.model, [...used])
+      if (!current() || status === "stale") return
+      // Losing OAuth blocks the agent, not a fixed warning to an unchanged chat.
+      // On a Telegram retry the persisted server IDs take this path without rerunning Pi.
+      if (status === "reconnect")
+        return deliver(
+          token,
+          target,
+          "MCP 需要重新授權，無法確認操作結果。請先檢查外部服務，勿直接重試。",
+        )
+    } else if (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()) {
       return
-    await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
+    }
+    if (stale) return
+    if (answer?.trim()) return deliver(token, target, answer)
+    const dispatched = this.ctx.storage.kv.get<number>("mcp-dispatched") === updateId
+    return deliver(
+      token,
+      target,
+      dispatched
+        ? "無法確認操作結果。請先檢查外部服務，勿直接重試。"
+        : "目前無法取得回覆，請稍後再試。",
+    )
   }
 }

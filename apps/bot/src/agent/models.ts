@@ -9,17 +9,18 @@ import {
 import { builtinProviders, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all"
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models"
 import type { AgentModel, AgentProvider } from "@narumitw/rise-contracts"
-import { approvedEndpoint, approvedOrigins, customModel, customStream } from "./custom"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
+import { customModel, customStream } from "./custom"
 
 export type ModelEnv = Env & {
   ENCRYPTION_KEY?: string
   OPENAI_API_KEY?: string
   ANTHROPIC_API_KEY?: string
-  CUSTOM_PROVIDER_ORIGINS?: string
 }
 
 export type Snapshot = AgentModel & {
   grant?: number
+  mcp?: { id: string; revision: string }[]
   thinkingLevel?: ModelThinkingLevel
   revision?: number
   source?: AgentProvider["source"]
@@ -148,7 +149,12 @@ function workersAI(ai: Ai) {
 // generation (including an alarm retry), never from the persisted queue.
 export function agentModels(env: ModelEnv) {
   const models = createModels()
-  function prepare(chatId: number, snapshot: Snapshot, isCurrent: () => boolean) {
+  function prepare(
+    chatId: number,
+    snapshot: Snapshot,
+    isCurrent: () => boolean,
+    permitted: () => Promise<boolean>,
+  ) {
     models.clearProviders()
     const { provider: id, modelId, endpoint } = snapshot
     const auth = {
@@ -158,7 +164,8 @@ export function agentModels(env: ModelEnv) {
           // /reset removes the queued job without changing provider access.
           if (!isCurrent()) throw new Error("Chat job cancelled")
           const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
-          if (!auth || !isCurrent()) throw new Error("Provider access unavailable")
+          if (!auth || !isCurrent() || (snapshot.mcp && !(await permitted())))
+            throw new Error("Provider access unavailable")
           return { auth }
         },
       },
@@ -172,11 +179,7 @@ export function agentModels(env: ModelEnv) {
           api: workersAI(env.AI),
         }),
       )
-    } else if (
-      endpoint &&
-      approvedEndpoint(endpoint, approvedOrigins(env.CUSTOM_PROVIDER_ORIGINS)) &&
-      !builtins.has(id)
-    ) {
+    } else if (endpoint && validEndpoint(endpoint, "provider") && !builtins.has(id)) {
       models.setProvider(
         createProvider({
           id,

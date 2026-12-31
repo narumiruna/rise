@@ -1,4 +1,5 @@
 import { json } from "./admin/json"
+import { mcpCallback } from "./admin/mcp-callback"
 import { matches } from "./admin/sessions"
 import { telegram, type Update } from "./telegram/bot"
 
@@ -9,9 +10,16 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname
     if (
+      request.method === "GET" &&
+      /^\/api\/agent\/mcp\/oauth\/callback\/[A-Za-z0-9_-]{43}$/.test(path)
+    )
+      return mcpCallback()
+    if (
       /^\/api\/auth\/(?:status|token|logout|prompt|remove|options|verify)$/.test(path) ||
       path === "/api/chats" ||
-      /^\/api\/agent(?:\/(?:codex|login|providers(?:\/(?:check|discover))?))?$/.test(path)
+      /^\/api\/agent(?:\/(?:codex|login|mcp(?:\/discover|\/oauth\/(?:start|finish|disconnect|cancel))?|providers(?:\/(?:check|discover))?))?$/.test(
+        path,
+      )
     )
       return env.ACCESS.getByName("admin").fetch(request)
     const username = /^\/telegram\/([a-zA-Z0-9_]{1,32})$/.exec(path)?.[1]

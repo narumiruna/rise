@@ -2,12 +2,13 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
 import { AssistantEntry, Harness } from "@earendil-works/pi-durable"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { sessionTools } from "./codemode"
+import type { McpJob } from "./mcp"
 import { agentModels, defaultModel, type Snapshot } from "./models"
 import { selectStore } from "./workspace"
 
 export async function openAgent(ctx: DurableObjectState, env: Env) {
   const { storage } = ctx
-  const { registry, agent, activate } = sessionTools(ctx, env)
+  const { registry, agent, withMcp, activate } = sessionTools(ctx, env)
   const { models, prepare } = agentModels(env)
   const harness = await Harness.open(
     await openDurableObjectSqliteStorage(storage),
@@ -56,8 +57,9 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       updateId: number,
       text: string,
       snapshot: Snapshot,
-      permitted: () => Promise<boolean>,
+      permitted: (server?: string) => Promise<boolean>,
       isCurrent: () => boolean,
+      recoverMcp: McpJob["recoverMcp"],
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
       const existing = await root.agent(context)
@@ -78,20 +80,39 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       if (!legacy) await selectStore(root, destination)
       if (!(await permitted())) return
       // root() only applies defaults when creating a conversation.
-      const desired = legacy ? textOnly : agent
+      const desired = legacy ? textOnly : snapshot.mcp?.length ? withMcp(snapshot.mcp) : agent
       if (
         existing.instructions !== desired.instructions ||
         existing.tools[0]?.name !== desired.tools[0]?.name
       )
         await root.configure(desired, context)
-      prepare(chatId, snapshot, isCurrent)
+      prepare(chatId, snapshot, isCurrent, permitted)
       if (changed || current?.modelId !== modelId || previousLevel !== thinkingLevel) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
       }
       storage.kv.put("agent-destination", destination)
       storage.kv.put("agent-grant", grant)
       storage.kv.put("agent-submission", updateId)
-      if (!legacy) activate({ destination, permitted })
+      if (!legacy) {
+        activate({
+          destination,
+          permitted,
+          markDispatched() {
+            if (!isCurrent()) throw new Error("Chat job cancelled")
+            storage.kv.put("mcp-dispatched", updateId)
+          },
+          authorizeMcp: async (server, live) => {
+            if (
+              !snapshot.mcp?.some((s) => s.id === server) ||
+              !(await permitted(server)) ||
+              !live()
+            )
+              return
+            return env.ACCESS.getByName("admin").authorizeMcp(chatId, snapshot, server)
+          },
+          recoverMcp,
+        })
+      }
       const result = await submit(updateId, text).finally(() => activate(undefined))
       storage.kv.delete("agent-submission")
       if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
