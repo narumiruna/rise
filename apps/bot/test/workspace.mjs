@@ -5,8 +5,11 @@ import { setTimeout as wait } from "node:timers/promises"
 const scripts = new Map()
 let gate
 
-export function scriptPrompt(update, code) {
-  const prompt = `workspace ${update}`
+export function analysisPrompt(prompt, code) {
+  scripts.set(`Git analysis: ${prompt}`, code)
+}
+export function scriptPrompt(update, code, suffix = "") {
+  const prompt = `workspace ${update}${suffix}`
   scripts.set(prompt, code)
   return prompt
 }
@@ -17,6 +20,8 @@ export function scriptResponse(body, completion) {
   const prompt = body.messages.findLast((m) => m.role === "user")?.content
   const code = scripts.get(prompt)
   if (!code) return
+  if (last.role === "tool" && scripts.has(`Git analysis: ${prompt}`))
+    return completion("GIT_ANALYZE")
   if (last.role === "tool" && typeof code === "string" && code.startsWith("/* unsupported */"))
     return new Response("unsupported tool result", { status: 400 })
   if (last.role === "tool" && !(typeof code === "string" && code.startsWith("/* repeat */")))
@@ -101,7 +106,7 @@ export function registerWorkspaceTests({
     ])
     assert.match(
       result,
-      /42,\["edit","find","grep","ls","read","write"\],"undefined","undefined","undefined"/,
+      /42,\["edit","find","git_branch","git_clone","git_diff","git_log","git_status","grep","ls","read","write"\],"undefined","undefined","undefined"/,
     )
     assert.equal(requests[offset + 1].messages.at(-1).role, "tool")
     assert.doesNotMatch(JSON.stringify(requests[offset]), /無法存取外部工具/)

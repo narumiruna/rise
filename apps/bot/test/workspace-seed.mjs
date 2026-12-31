@@ -4,13 +4,33 @@ import { createModels } from "@earendil-works/pi-ai/models"
 import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
+import { localGit } from "../src/agent/git-client.ts"
 import { defaultModel } from "../src/agent/models.ts"
+import { directoryFor, Repositories, stage, workspacePath } from "../src/agent/repositories.ts"
 import { selectStore } from "../src/agent/workspace.ts"
 import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
 export { default } from "../src/index.ts"
 
 export class ChatAccess extends Access {
+  holdGitConfirmation(id) {
+    this.holdChat = id
+  }
+
+  permitted(id, ...args) {
+    const allowed = super.permitted(id, ...args)
+    if (!allowed || id !== this.holdChat) return allowed
+    return this.env.CHATS.getByName(String(id))
+      .awaitingGitConfirmation()
+      .then(async (waiting) => {
+        if (waiting) {
+          this.holdChat = undefined
+          await fetch("https://gate.test/")
+        }
+        return allowed
+      })
+  }
+
   legacyReapprove(id) {
     this.ctx.storage.sql.exec("DELETE FROM chats WHERE id = ?", id)
     this.seedApproval(id, false)
@@ -51,6 +71,121 @@ export class ChatSession extends Session {
     this.ctx.storage.sql.exec(
       "INSERT INTO telegram_inbox (payload) VALUES (?)",
       JSON.stringify(input),
+    )
+  }
+
+  gitState() {
+    const { storage } = this.ctx
+    const fs = new Workspace({ storage }).provider()
+    const repos = storage.sql.exec("SELECT * FROM git_repos ORDER BY root").toArray()
+    return {
+      repos,
+      phase: storage.kv.get("git-job")?.phase,
+      staging: fs.readdirSync("/").filter((name) => name.startsWith("git-stage-")),
+    }
+  }
+
+  seedGit(input, request, phase) {
+    const { storage } = this.ctx
+    const fs = new Workspace({ storage }).provider()
+    const root = directoryFor(JSON.stringify([defaultModel.provider, null, 0]))
+    fs.mkdirSync(`${root}/empty`, { recursive: true })
+    const { id } = storage.sql
+      .exec(
+        "INSERT INTO telegram_inbox (payload) VALUES (?) RETURNING id",
+        JSON.stringify({ ...input, git: true }),
+      )
+      .one()
+    const job = { id, request, phase }
+    if (phase === "downloading") {
+      fs.mkdirSync(stage(id))
+      fs.writeFileSync(`${stage(id)}/partial`, "incomplete")
+    } else if (phase === "published") {
+      job.analysis = false
+      const repo = storage.sql
+        .exec("SELECT * FROM git_repos WHERE root = ?", workspacePath(root, request.dir))
+        .one()
+      job.repo = { ...request, ...repo, branch: "main" }
+    }
+    storage.kv.put("git-job", job)
+  }
+
+  async awaitingGitConfirmation() {
+    const { storage } = this.ctx
+    if (storage.kv.get("git-job")?.phase !== "reserved") return false
+    const root = await open(storage)
+    return root.commit(
+      async (tx) => (await tx.doc(CodemodeStoreDoc, root.id)).values.writes === 1,
+      context,
+    )
+  }
+
+  stopBeforeConfirmation() {
+    this.ctx.abort("Interrupted before Git confirmation")
+  }
+
+  async failManagedWrite() {
+    const repos = new Repositories(this.ctx.storage)
+    const dir = directoryFor(JSON.stringify([defaultModel.provider, null, 0]))
+    const fs = repos.workspace.provider()
+    fs.writeFileSync = () => {
+      throw new Error("Simulated write failure")
+    }
+    await repos.write(dir, "/workspace/demo/file-5", new TextEncoder().encode("else"))
+  }
+
+  async statusReads(checkoutTime) {
+    const workspace = new Workspace({ storage: this.ctx.storage })
+    const fs = workspace.provider()
+    const dir = this.ctx.storage.sql.exec("SELECT root FROM git_repos").one().root
+    const stat = fs.lstatSync.bind(fs)
+    const file = `${dir}/file-5`
+    const { ino, mtimeMs } = stat(file)
+    if (checkoutTime !== undefined) {
+      // Model an equal-length replacement in the same checkout millisecond.
+      fs.lstatSync = (path) => {
+        const item = stat(path)
+        if (path === file) item.mtimeMs = item.ctimeMs = checkoutTime
+        return item
+      }
+    }
+    const read = fs.readFileSync.bind(fs)
+    const reads = []
+    fs.readFileSync = (path, options) => {
+      if (!path.startsWith(`${dir}/.git/`)) reads.push(path.slice(dir.length + 1))
+      return read(path, options)
+    }
+    const changes = await localGit(workspace, dir).status({ dir })
+    return JSON.stringify({ reads, changes, ino, mtimeMs })
+  }
+
+  async seedUntracked(count) {
+    const repos = new Repositories(this.ctx.storage)
+    const home = directoryFor(JSON.stringify([defaultModel.provider, null, 0]))
+    for (let i = 0; i < count; i++) {
+      await repos.write(home, `/workspace/demo/${i}.tmp`, new Uint8Array([65]))
+    }
+  }
+
+  captureGit() {
+    const { sql, kv } = this.ctx.storage
+    const job = kv.get("git-job")
+    const row = sql.exec("SELECT * FROM telegram_inbox WHERE id = ?", job.id).one()
+    return JSON.stringify({ job, row })
+  }
+
+  restoreAnalysis(snapshot) {
+    // Simulate a stop after Pi committed its answer, before the alarm saved it.
+    const { sql, kv } = this.ctx.storage
+    const { job, row } = JSON.parse(snapshot)
+    sql.exec("INSERT INTO telegram_inbox (id,payload) VALUES (?,?)", row.id, row.payload)
+    kv.put("git-job", job)
+  }
+
+  setGitUsage(bytes) {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO git_repos VALUES ('/other/account', 'fixture', ?, 1)",
+      bytes,
     )
   }
 

@@ -1,17 +1,23 @@
 import { DurableObject } from "cloudflare:workers"
 import { deliver, type Target } from "../telegram/delivery"
+import { GitJobs } from "./git-jobs"
 import type { Snapshot } from "./models"
-import { openAgent } from "./pi"
+import { destinationOf, openAgent } from "./pi"
+import { Repositories } from "./repositories"
 
 type State = { count: number; recent: number[] }
-type Input = { updateId: number; target: Target; text: string; model: Snapshot }
+type Input = { updateId: number; target: Target; text: string; model: Snapshot; git?: true }
 type Job = { id: number; payload: string | null }
 
 export class ChatSession extends DurableObject {
   #agent?: Awaited<ReturnType<typeof openAgent>>
+  #repos: Repositories
+  #git: GitJobs
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
+    this.#repos = new Repositories(ctx.storage)
+    this.#git = new GitJobs(ctx.storage, this.#repos)
     const { sql, kv } = ctx.storage
     sql.exec(
       "CREATE TABLE IF NOT EXISTS telegram_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT)",
@@ -45,6 +51,7 @@ export class ChatSession extends DurableObject {
 
     // Synchronous writes and the alarm are committed before the webhook is acknowledged.
     if (action === "reset") {
+      this.#git.cancel()
       state.count = 0
       const first = this.#first()
       if (first) storage.kv.delete(`mcp-used:${first.id}`)
@@ -53,7 +60,10 @@ export class ChatSession extends DurableObject {
       storage.sql.exec("INSERT INTO telegram_inbox (payload) VALUES (NULL)")
     } else if (action === "message") {
       state.count++
-      storage.sql.exec("INSERT INTO telegram_inbox (payload) VALUES (?)", JSON.stringify(input))
+      storage.sql.exec(
+        "INSERT INTO telegram_inbox (payload) VALUES (?)",
+        JSON.stringify({ ...input, git: true }),
+      )
     }
     state.recent = [...state.recent.slice(-127), input.updateId]
     storage.kv.put("session", state)
@@ -70,18 +80,23 @@ export class ChatSession extends DurableObject {
   // One alarm at a time per object. Never block a webhook on model or Telegram I/O.
   override async alarm(info?: AlarmInvocationInfo) {
     const job = this.#first()
+    const orphan = this.#git.get()
+    if (orphan && orphan.id !== job?.id) await this.#git.discard(orphan)
     if (!job) return
     try {
       if (job.payload === null) {
         const agent = await this.#open()
         await agent.reset()
-      } else {
-        await this.#respond(job.id, JSON.parse(job.payload))
+      } else if ((await this.#respond(job.id, JSON.parse(job.payload))) === "queued") {
+        await this.ctx.storage.setAlarm(Date.now() + 1)
+        return
       }
     } catch {
       if (job.payload === null || (info?.retryCount ?? 0) < 2) throw new Error("Chat job failed")
       console.error("Telegram reply failed after retries")
     }
+    const task = this.#git.get()
+    if (task?.id === job.id) await this.#git.discard(task)
     this.ctx.storage.kv.delete(`mcp-used:${job.id}`)
     this.ctx.storage.kv.delete("mcp-dispatched")
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
@@ -91,7 +106,7 @@ export class ChatSession extends DurableObject {
   }
 
   async #open() {
-    this.#agent ??= await openAgent(this.ctx, this.env)
+    this.#agent ??= await openAgent(this.ctx, this.env, this.#repos)
     return this.#agent
   }
 
@@ -115,25 +130,36 @@ export class ChatSession extends DurableObject {
     let answer: string | undefined
     let stale = false
     if (await permitted()) {
-      const agent = await this.#open()
       const guard = async (server?: string) => {
         if (!(await permitted(server))) stale = true
         return !stale
       }
-      answer = await agent.answer(
-        target.chatId,
-        updateId,
-        text,
-        input.model,
-        guard,
-        current,
-        async (server, ...args) => {
-          if (!current() || !used.has(server)) return
-          return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
-        },
-      )
+      const ask = async (analysis?: string) =>
+        (await this.#open()).answer(
+          target.chatId,
+          updateId,
+          text,
+          input.model,
+          guard,
+          current,
+          async (server, ...args) => {
+            if (!current() || !used.has(server)) return
+            return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
+          },
+          input.git ? this.#git.scope(id, text, current, analysis) : undefined,
+        )
+      const task = this.#git.get()
+      if (task?.id === id && input.git && task.phase !== "deciding") {
+        answer = await this.#git.resume(task, destinationOf(input.model), current, guard, ask)
+      } else {
+        answer =
+          task?.phase === "deciding"
+            ? await (await this.#open()).completedAnswer(updateId)
+            : await ask()
+        if (current() && this.#git.finishTurn(id, answer)) return "queued"
+      }
     }
-    if (answer || used.size) {
+    if (answer || used.size || this.#git.get()?.id === id) {
       const status = await access.jobStatus(target.chatId, input.model, [...used])
       if (!current() || status === "stale") return
       // Losing OAuth blocks the agent, not a fixed warning to an unchanged chat.

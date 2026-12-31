@@ -1,14 +1,21 @@
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
-import { AssistantEntry, Harness } from "@earendil-works/pi-durable"
+import { AssistantEntry, Harness, type SubmissionRecord } from "@earendil-works/pi-durable"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { sessionTools } from "./codemode"
+import type { GitScope } from "./git-tools"
 import type { McpJob } from "./mcp"
 import { agentModels, defaultModel, type Snapshot } from "./models"
+import type { Repositories } from "./repositories"
 import { selectStore } from "./workspace"
 
-export async function openAgent(ctx: DurableObjectState, env: Env) {
+export function destinationOf({ provider, version, revision = 0 }: Snapshot) {
+  return JSON.stringify([provider, version, revision])
+}
+
+export async function openAgent(ctx: DurableObjectState, env: Env, repos: Repositories) {
   const { storage } = ctx
-  const { registry, agent, withMcp, activate } = sessionTools(ctx, env)
+  const { registry, configure, activate } = sessionTools(ctx, env, repos)
+  const agent = configure()
   const { models, prepare } = agentModels(env)
   const harness = await Harness.open(
     await openDurableObjectSqliteStorage(storage),
@@ -43,15 +50,42 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
     await root.reset(undefined, context)
     storage.kv.delete("agent-submission")
   }
-  async function submit(updateId: number, text: string) {
+  async function submit(updateId: number, text: string, analysis?: string) {
     const input = await root.submit(
-      { type: "input", content: text, requestId: `telegram:${updateId}` },
+      {
+        type: "input",
+        content: analysis ? `Git analysis: ${text}` : text,
+        requestId: `telegram:${updateId}${analysis ? ":git-analysis" : ""}`,
+      },
       context,
     )
     return input.wait(context)
   }
+  async function answerText(result?: SubmissionRecord) {
+    if (result?.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
+      return
+    const entry = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), context)
+    if (entry?.conversationId !== root.id) return
+    const message = entry.model?.find((item) => item.role === "assistant")
+    return message?.content
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim()
+  }
   return {
     reset,
+    async completedAnswer(updateId: number) {
+      // Read the terminal submission only. Never resubmit a writable turn.
+      const result = await root.commit(
+        (tx) => tx.submissionByRequest(root.id, `telegram:${updateId}`),
+        context,
+      )
+      const answer = await answerText(result)
+      if (answer && storage.kv.get("agent-submission") === updateId)
+        storage.kv.delete("agent-submission")
+      return answer
+    },
     async answer(
       chatId: number,
       updateId: number,
@@ -60,12 +94,13 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       permitted: (server?: string) => Promise<boolean>,
       isCurrent: () => boolean,
       recoverMcp: McpJob["recoverMcp"],
+      git?: GitScope,
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
       const existing = await root.agent(context)
       const { model: current, thinkingLevel: previousLevel } = existing
       const legacy = snapshot.grant === undefined
-      const destination = JSON.stringify([provider, version, revision])
+      const destination = destinationOf(snapshot)
       const previous = storage.kv.get<string>("agent-destination")
       // A changed endpoint or account is a new privacy boundary even if its ID is unchanged.
       const unfinished = storage.kv.get<number>("agent-submission")
@@ -80,7 +115,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       if (!legacy) await selectStore(root, destination)
       if (!(await permitted())) return
       // root() only applies defaults when creating a conversation.
-      const desired = legacy ? textOnly : snapshot.mcp?.length ? withMcp(snapshot.mcp) : agent
+      const desired = legacy ? textOnly : configure(snapshot.mcp, git)
       if (
         existing.instructions !== desired.instructions ||
         existing.tools[0]?.name !== desired.tools[0]?.name
@@ -96,6 +131,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       if (!legacy) {
         activate({
           destination,
+          git,
           permitted,
           markDispatched() {
             if (!isCurrent()) throw new Error("Chat job cancelled")
@@ -113,18 +149,10 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
           recoverMcp,
         })
       }
-      const result = await submit(updateId, text).finally(() => activate(undefined))
+      const result = await submit(updateId, text, git?.analysis).finally(() => activate(undefined))
       storage.kv.delete("agent-submission")
-      if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
-        return
-      const entry = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), context)
-      if (entry?.conversationId !== root.id) return
-      const message = entry.model?.find((item) => item.role === "assistant")
-      return message?.content
-        .filter((part) => part.type === "text")
-        .map((part) => part.text)
-        .join("\n")
-        .trim()
+      if (git?.analysis && !git.inspected()) return
+      return answerText(result)
     },
   }
 }

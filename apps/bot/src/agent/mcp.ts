@@ -45,7 +45,7 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
         const { abortSignal } = context
         const job = current()
         const script = job?.script
-        if (!job || !script) throw new Error("Access denied")
+        if (!job || !script || job.git?.analysis) throw new Error("Access denied")
         const parent = await api.commit(async (tx) => {
           const task = (await tx.task(api.taskId))?.input as ToolTaskInput | undefined
           return task?.kind === "nested" ? task.parent : undefined

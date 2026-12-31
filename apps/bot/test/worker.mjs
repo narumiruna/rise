@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url"
 import { zstdDecompressSync } from "node:zlib"
 import { Miniflare } from "miniflare"
 import { registerAdminTests } from "./admin.mjs"
+import { gitOutbound, registerGitTests } from "./git.mjs"
+import "./git-pack.mjs"
 import { authorize, checkCodex, legacyGrant, login } from "./codex.mjs"
 import { authorizeKimi, checkKimi, kimi } from "./kimi.mjs"
 import { mcpOutbound, registerMcpTests } from "./mcp.mjs"
@@ -64,6 +66,7 @@ function manifest(contents, fixture) {
 async function outbound(request) {
   if (request.url === "https://gate.test/") return holdSandbox()
   const { origin, hostname, pathname } = new URL(request.url)
+  if (hostname === "github.com") return gitOutbound(request)
   if (hostname === "mcp.example.com") return mcpOutbound(request)
   if (["docs.example.com", "accounts.example.com"].includes(hostname))
     return mcpOAuthOutbound(request)
@@ -1061,7 +1064,7 @@ test("disconnect before reading a legacy grant is durable; a stale model is not 
 const session = async (id) =>
   (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id))
 
-registerWorkspaceTests({
+const workspaceFixtures = {
   restart,
   admin,
   send,
@@ -1076,7 +1079,9 @@ registerWorkspaceTests({
   },
   session,
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
-})
+}
+registerWorkspaceTests(workspaceFixtures)
+registerGitTests(workspaceFixtures)
 
 const mcpFixtures = {
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
