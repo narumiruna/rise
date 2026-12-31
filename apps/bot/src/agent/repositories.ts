@@ -56,7 +56,7 @@ export class Repositories {
     const { used } = this.storage.sql
       .exec<{ used: number }>("SELECT coalesce(sum(bytes), 0) AS used FROM git_repos")
       .one()
-    return 64 * MiB - used
+    return 256 * MiB - used
   }
 
   available(directory: string, dir: string) {
@@ -71,7 +71,7 @@ export class Repositories {
     } catch (error) {
       if ((error as { code?: string }).code !== "ENOENT") throw error
     }
-    const capacity = Math.min(16 * MiB, this.capacity())
+    const capacity = this.capacity()
     check(capacity > 0)
     return capacity
   }
@@ -112,7 +112,7 @@ export class Repositories {
       if (original) check(original.isFile() && original.size <= pageBytes)
       const delta = content.byteLength - (original?.size ?? 0)
       const files = repo.files + (original ? 0 : 1)
-      check(files <= fileLimit && repo.bytes + delta <= 16 * MiB && delta <= this.capacity())
+      check(files <= fileLimit && delta <= this.capacity())
       // Give replacements a fresh inode in this transaction. Git can then
       // detect an equal-size edit in the checkout second without rehashing
       // and refreshing the entire index for each unchanged file.

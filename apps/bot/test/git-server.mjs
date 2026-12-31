@@ -9,11 +9,33 @@ const packet = (data) => {
 }
 
 // Git smart HTTP v0. Only the tip commit is packed; its parent is beyond depth 1.
-export function repository(files = { "README.md": "Rise fixture\n" }) {
+export function repository(files = { "README.md": "Rise fixture\n" }, treeBases = new Map()) {
   const objects = new Map()
-  function object(type, data) {
+  const trees = new Map()
+  function size(n) {
+    const out = []
+    while (n >= 128) {
+      out.push((n & 127) | 128)
+      n >>>= 7
+    }
+    return [...out, n]
+  }
+  function object(type, data, base) {
     const content = Buffer.from(data)
     const id = hash(Buffer.concat([Buffer.from(`${type} ${content.length}\0`), content]))
+    if (objects.has(id.toString("hex"))) return id
+    if (base) {
+      // REF_DELTA: copy a prefix of a previously encoded blob or tree.
+      const n = content.length
+      assert.ok(n > 0 && n <= 0xffffff && base.subarray(0, n).equals(content))
+      const copy = Buffer.from([...size(base.length), ...size(n), 0xf0, n, n >>> 8, n >>> 16])
+      const ref = object(type, base)
+      objects.set(
+        id.toString("hex"),
+        Buffer.concat([Buffer.from([0x70 | copy.length]), ref, deflateSync(copy)]),
+      )
+      return id
+    }
     const tag = { commit: 1, tree: 2, blob: 3 }[type]
     const header = [(tag << 4) | (content.length & 15)]
     for (let size = content.length >>> 4; size; size >>>= 7) {
@@ -28,13 +50,17 @@ export function repository(files = { "README.md": "Rise fixture\n" }) {
     for (const name of Object.keys(entries).sort()) {
       const entry = entries[name]
       const [mode, id] = Array.isArray(entry)
-        ? [entry[0], object("blob", entry[1])]
+        ? [entry[0], object("blob", entry[1], entry[2])]
         : typeof entry === "string" || Buffer.isBuffer(entry)
           ? ["100644", object("blob", entry)]
           : ["40000", tree(entry)]
       items.push(Buffer.from(`${mode} ${name}\0`), id)
     }
-    return object("tree", Buffer.concat(items))
+    const content = Buffer.concat(items)
+    trees.set(entries, content)
+    const base = trees.get(treeBases.get(entries))
+    if (treeBases.has(entries)) assert.ok(base)
+    return object("tree", content, base)
   }
   const root = tree(files).toString("hex")
   const who = "Rise Test <test@example.org> 1700000000 +0000"

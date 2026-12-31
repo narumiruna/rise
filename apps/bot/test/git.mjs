@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
+import { createHash, randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { repository } from "./git-server.mjs"
 import { analysisPrompt, duringScript, scriptPrompt } from "./workspace.mjs"
 
+const MiB = 1024 * 1024
 const url = "https://github.com/rise-fixtures/demo"
 const project = repository({
   "README.md": "Original line\n",
@@ -165,7 +167,7 @@ export function registerGitTests({
     await setGit(false)
     const chat = await session(id)
     const [repo] = (await chat.gitState()).repos
-    const max = 64 * 1024 * 1024
+    const max = 256 * MiB
     await chat.setGitUsage(max - repo.bytes - 1)
     const result = await run(
       id,
@@ -334,10 +336,41 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: disabling between checkout batches discards partial files and releases the directory", async () => {
+    const id = 8171
+    await setup("git-checkout-batch", id, "workspace-seed")
+    const chat = await session(id)
+    // The first file is a prefix of every other file. It must not pull in the next batch.
+    const files = { a: "prefix" }
+    for (let i = 0; i < 512; i++) files[`a-${String(i).padStart(3, "0")}`] = "sample"
+    serve(repository(files).respond)
+    await (await access()).holdGitCheck(id, "downloading")
+    await duringScript(
+      () => send(id, 1, clonePrompt(1)),
+      async () => {
+        const staged = await chat.stagedFiles()
+        assert.equal(staged.length, 512)
+        assert.ok(staged.includes("a") && !staged.includes("a-511"))
+        assert.deepEqual((await chat.gitState()).repos, [])
+        await setGit(false)
+      },
+    )
+    cancelled((await delivered(id, 1)).text)
+    await empty(id, 2)
+    const state = await chat.gitState()
+    assert.deepEqual(state.staging, [])
+    assert.deepEqual(state.repos, [])
+    assert.deepEqual(traffic, transfer)
+    await setGit(true)
+    serve()
+    cloned(await clone(id, 3))
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: a change at confirmation cancels the reservation without replaying the script", async () => {
     const id = 8157
     await setup("git-settings-confirm", id, "workspace-seed")
-    await (await access()).holdGitConfirmation(id)
+    await (await access()).holdGitCheck(id, "reserved")
     const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
     const offset = requests.length
     await duringScript(
@@ -561,7 +594,7 @@ export function registerGitTests({
     const id = 8143
     await restart("git-confirm", {}, "workspace-seed")
     await admin(id, "approve")
-    await (await access()).holdGitConfirmation(id)
+    await (await access()).holdGitCheck(id, "reserved")
     serve()
     const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
     const offset = requests.length
@@ -959,7 +992,7 @@ export function registerGitTests({
     for (const [i, entry] of [
       ["120000", "../outside"],
       ["160000", "submodule"],
-      "x".repeat(1024 * 1024 + 1),
+      "x".repeat(4 * MiB + 1),
     ].entries()) {
       const repo = repository({ "README.md": "partial", unsafe: entry })
       serve(repo.respond)
@@ -972,10 +1005,143 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: reject repeated oversized trees before the first worktree walk", async () => {
+    await setup("git-repeated-tree", 8172, "workspace-seed")
+    const subtree = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`file-${i}`, "x"]))
+    const repo = repository(
+      Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`d${i}`, subtree])),
+    )
+    serve(repo.respond)
+    const stats = await (await session(8172)).checkoutStats({
+      url: `${url}.git`,
+      dir: "/workspace/demo",
+    })
+    assert.equal(stats.files, null)
+    assert.equal(stats.rootReads, 0)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: repeated delta-backed files share the same blob read during checkout", async () => {
+    await setup("git-repeated-delta", 8173, "workspace-seed")
+    const base = Buffer.alloc(4 * MiB, 97)
+    const copy = base.subarray(0, 192 * 1024)
+    const oid = createHash("sha1").update(`blob ${copy.length}\0`).update(copy).digest("hex")
+    const files = {}
+    for (let i = 0; i < 40; i++) files[`copy-${i}`] = ["100644", copy, base]
+    serve(repository({ base, ...files }).respond)
+    const stats = await (await session(8173)).checkoutStats(
+      { url: `${url}.git`, dir: "/workspace/demo" },
+      oid,
+    )
+    assert.equal(stats.files, 41, stats.error)
+    assert.ok(stats.packedReads > 0 && stats.packedReads <= 2, JSON.stringify(stats))
+    assert.deepEqual(stats.changes, [])
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: a shared delta tree is resolved before parallel checkout and local status walks", async () => {
+    await setup("git-repeated-tree-delta", 8175, "workspace-seed")
+    const entries = Array.from({ length: 2048 }, (_, i) => [String(i).padStart(68, "0"), "x"])
+    const [a, b, c, d] = [2048, 256, 16, 1].map((n) => Object.fromEntries(entries.slice(0, n)))
+    const root = { a, b, c }
+    for (let i = 0; i < 1024; i++) root[`shared-${i}`] = d
+    const repo = repository(
+      root,
+      new Map([
+        [b, a],
+        [c, b],
+        [d, c],
+      ]),
+    )
+    const blob = createHash("sha1").update("blob 1\0x").digest()
+    const oid = createHash("sha1")
+      .update(`tree 96\x00100644 ${entries[0][0]}\0`)
+      .update(blob)
+      .digest("hex")
+    serve(repo.respond)
+    const stats = await (await session(8175)).checkoutStats(
+      { url: `${url}.git`, dir: "/workspace/demo" },
+      oid,
+    )
+    assert.equal(stats.files, 3344, stats.error)
+    assert.ok(stats.packedReads > 0 && stats.packedReads <= 2, JSON.stringify(stats))
+    assert.deepEqual(stats.changes, [])
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: large files with overlapping name prefixes can span checkout batches", async () => {
+    const id = 8174
+    await setup("git-prefix-files", id)
+    const repo = repository({
+      a: Buffer.alloc(4 * MiB, 97),
+      "a.bin": Buffer.alloc(4 * MiB, 98),
+      "a.bin.md5": "checksum",
+      "a.sha1": ["100755", "executable"],
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const value = output(
+      await run(
+        id,
+        2,
+        `const dir="/workspace/demo"
+      return [JSON.parse(await tools.git_status({dir})).clean,
+        (await tools.read({path:dir+"/a.bin.md5"})).trim(),
+        (await tools.read({path:dir+"/a.sha1"})).trim()]`,
+      ),
+    )
+    assert.deepEqual(value, [true, "checksum", "executable"])
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: clone and edit a multi-package repository beyond the old size limits", async () => {
+    const id = 8170
+    await setup("git-monorepo", id, "workspace-seed")
+    const chat = await session(id)
+    await chat.setGitUsage(64 * MiB)
+    // 4,096 files, over 39 MiB of content. Include poorly compressible assets
+    // so the shallow transfer also exceeds the old 4 MiB download limit.
+    const packages = {}
+    for (let i = 0; i < 409; i++) {
+      const files = {}
+      for (let j = 0; j < 10; j++) files[`file-${j}`] = `${i}/${j}\n${"content\n".repeat(1024)}`
+      packages[`pkg-${i}`] = files
+    }
+    const assets = {}
+    for (let i = 0; i < 4; i++) assets[`image-${i}`] = randomBytes(2 * MiB)
+    const repo = repository({ packages, assets, "README.md": "initial", LICENSE: "test" })
+    assert.ok(repo.size > 8 * MiB && repo.count > 4096)
+    serve(repo.respond)
+    await send(id, 1, clonePrompt(1))
+    cloned((await delivered(id, 1, 35_000)).text, "/workspace/demo", repo)
+    const state = await chat.gitState()
+    const saved = state.repos.find((r) => r.head === repo.head)
+    assert.equal(saved.files, 4096)
+    assert.ok(saved.bytes > 47 * MiB)
+    assert.deepEqual(state.staging, [])
+    await restart("git-monorepo")
+    const result = await run(
+      id,
+      2,
+      `${requireDenied}
+      const dir="/workspace/demo"
+      await denied("write",{path:"demo/extra",content:"extra"})
+      await tools.write({path:"demo/README.md",content:"fixed"})
+      const [status,diff]=await Promise.all([tools.git_status({dir}),tools.git_diff({dir,path:"README.md"})])
+      return [await tools.read({path:"demo/packages/pkg-408/file-9",limit:1}),
+        JSON.parse(status).files.map(f=>f.path),diff]`,
+    )
+    const [file, paths, diff] = output(result)
+    assert.match(file, /408\/9/)
+    assert.deepEqual(paths, ["README.md"])
+    assert.match(diff, /\+fixed/)
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: reject excessive transfers and repeated tree entries before publication", async () => {
     const id = 8127
     await setup("git-limits", id)
-    for (const [i, bytes] of [512 * 1024 + 1, 4 * 1024 * 1024].entries()) {
+    for (const [i, bytes] of [2 * MiB + 1, 16 * MiB].entries()) {
       serve(async (request) => {
         const response = await project.respond(request)
         return request.method === (i ? "POST" : "GET")
@@ -988,8 +1154,8 @@ export function registerGitTests({
     const repeated = (count, value) =>
       Object.fromEntries(Array.from({ length: count }, (_, i) => [`file-${i}`, value]))
     for (const [i, tree] of [
-      repeated(513, "small"),
-      repeated(9, "x".repeat(1024 * 1024)),
+      repeated(4097, "small"),
+      repeated(17, "x".repeat(4 * MiB)),
       { dir: { ".git": { HEAD: "hidden" } } },
       { ["x".repeat(505)]: "long" },
     ].entries()) {
@@ -1001,20 +1167,47 @@ export function registerGitTests({
     const repo = repository(repeated(512, "small"))
     serve(repo.respond)
     cloned(await clone(id, 8), "/workspace/demo", repo)
-    assert.equal(
-      output(
-        await run(
-          id,
-          9,
-          `${requireDenied}
-      await denied("write",{path:"demo/extra",content:"extra"})
+    const changes = await run(
+      id,
+      9,
+      `await tools.write({path:"demo/extra",content:"extra"})
       await tools.write({path:"demo/file-0",content:"fixed"})
       return JSON.parse(await tools.git_status({dir:"/workspace/demo"})).files.map(f=>f.path)`,
-        ),
-      )[0],
-      "file-0",
     )
+    assert.deepEqual(output(changes), ["extra", "file-0"])
     assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: workspace grep bounds retained rows across large clones and keeps pagination", async () => {
+    const id = 8176
+    await setup("git-large-grep", id, "workspace-seed")
+    for (let n = 0; n < 3; n++) {
+      const files = { "first.txt": "short\n".repeat(40) }
+      for (let i = 0; i < 11; i++) files[`long-${i}`] = `large-${n}-${i}`.padEnd(4 * MiB, "x")
+      const repo = repository(files)
+      const dir = `/workspace/repo-${n}`
+      serve(repo.respond)
+      await send(
+        id,
+        n + 1,
+        scriptPrompt(n + 1, `return ${cloneCall({ url, dir })}`, ` clone ${url}`),
+      )
+      cloned((await delivered(id, n + 1, 35000)).text, dir, repo)
+    }
+    const stats = await (await session(id)).grepStats("large-")
+    assert.ok(stats.peak > 0 && stats.peak <= 4, JSON.stringify(stats))
+    assert.deepEqual(stats.failed, [true, true])
+    const result = output(
+      await run(
+        id,
+        4,
+        `const args={query:"short",include:"**/first.txt"}
+      const a=JSON.parse(await tools.grep(args))
+      const b=JSON.parse(await tools.grep({...args,offset:a.nextOffset}))
+      return [a.count,a.nextOffset,b.matches[0].line,b.matches[8].path,b.matches[8].line]`,
+      ),
+    )
+    assert.deepEqual(result, [32, 32, 33, "/workspace/repo-1/first.txt", 1])
   })
 
   test("Git: bound overlapping grep context before serializing cloned lines", async () => {
@@ -1376,7 +1569,7 @@ export function registerGitTests({
     await admin(id, "approve")
     serve()
     const chat = await session(id)
-    const max = 64 * 1024 * 1024
+    const max = 256 * MiB
     await chat.setGitUsage(max - 1)
     assert.match(await clone(id, 1), /未完成/)
     await empty(id, 2)

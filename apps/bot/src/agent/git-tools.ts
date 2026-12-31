@@ -112,6 +112,9 @@ export function gitTools(
   repos: Repositories,
   current: () => McpJob | undefined,
 ): ToolRegistration[] {
+  // Each local client can load the entire pack. Do not hold multiple packs
+  // when a script issues concurrent queries with Promise.all().
+  let pending = Promise.resolve()
   return Object.entries(descriptions).map(
     ([name, description]): ToolRegistration => ({
       name,
@@ -149,7 +152,11 @@ export function gitTools(
           !context.abortSignal?.aborted
         const input = args as Input
         const directory = directoryFor(job.destination)
+        const previous = pending
+        const turn = Promise.withResolvers<void>()
+        pending = turn.promise
         try {
+          await previous
           if (!live() || !(await job.git.permitted()) || !live())
             return {
               isError: true,
@@ -176,6 +183,8 @@ export function gitTools(
               ? "Use one public GitHub HTTPS URL from this message and a new /workspace/<name> directory."
               : "Git query unavailable in this repository."
           return { isError: true, output: [{ type: "text", text }] }
+        } finally {
+          turn.resolve()
         }
       },
     }),

@@ -2,18 +2,27 @@ import { Buffer } from "node:buffer"
 import { createHash } from "node:crypto"
 import { inflateSync } from "node:zlib"
 
-const mib = 1024 * 1024
+const MiB = 1024 * 1024
+
+// The SDK buffers a complete pack. Check its declared and actual expansion
+// before the SDK builds the index or starts writing the working tree.
+export const packLimits = {
+  bytes: 16 * MiB,
+  objects: 8192,
+  objectBytes: 4 * MiB,
+  expandedBytes: 64 * MiB,
+}
 
 // Object headers share their first byte with the type. Delta sizes use all seven bits.
 function readSize(data: Buffer, offset: number, bits = 7) {
   let byte = data.readUInt8(offset++)
   let size = byte & ((1 << bits) - 1)
   for (let place = 1 << bits; byte & 128; place *= 128) {
-    if (place > mib) throw new Error()
+    if (place > packLimits.objectBytes) throw new Error()
     byte = data.readUInt8(offset++)
     size += (byte & 127) * place
   }
-  if (size > mib) throw new Error()
+  if (size > packLimits.objectBytes) throw new Error()
   return { size, offset }
 }
 
@@ -52,17 +61,24 @@ function deltaSize(data: Buffer, baseSize?: number) {
   return size
 }
 
-export function checkPack(bytes: Uint8Array): void {
+// Full trees can be read directly. A delta tree needs its own copy before
+// the SDK starts walking directories in parallel.
+export function checkPack(bytes: Uint8Array): Set<string> {
   try {
-    if (bytes.length < 32 || bytes.length > 4 * mib) throw new Error()
+    if (bytes.length < 32 || bytes.length > packLimits.bytes) throw new Error()
     const pack = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length - 20)
     const count = pack.readUInt32BE(8)
-    if (pack.toString("utf8", 0, 4) !== "PACK" || pack.readUInt32BE(4) !== 2 || count > 1024)
+    if (
+      pack.toString("utf8", 0, 4) !== "PACK" ||
+      pack.readUInt32BE(4) !== 2 ||
+      count > packLimits.objects
+    )
       throw new Error()
     if (!createHash("sha1").update(pack).digest().equals(bytes.subarray(-20))) throw new Error()
 
+    const trees = new Set<string>()
     const sizes = new Map<number, number>()
-    let remaining = 8 * mib
+    let remaining = packLimits.expandedBytes
     let offset = 12
     for (let i = 0; i < count; i++) {
       const start = offset
@@ -104,9 +120,12 @@ export function checkPack(bytes: Uint8Array): void {
         remaining -= size
         if (remaining < 0) throw new Error()
       }
+      if (type === 2)
+        trees.add(createHash("sha1").update(`tree ${size}\0`).update(buffer).digest("hex"))
       sizes.set(start, size)
     }
     if (offset !== pack.length) throw new Error()
+    return trees
   } catch {
     throw new Error("Invalid or oversized Git pack")
   }

@@ -51,13 +51,14 @@ test("Git: pack checks the v2 frame, checksum and exact stream boundaries", () =
 
 test("Git: pack bounds incoming bytes, object count and actual inflated data", () => {
   const empty = entry(3, "")
-  checkPack(pack(Array(1024).fill(empty)))
-  reject(pack(Array(1025).fill(empty)))
-  const full = entry(3, Buffer.alloc(mib))
-  checkPack(pack(Array(8).fill(full)))
-  reject(pack([...Array(8).fill(full), entry(3, "x")]))
-  reject(pack([entry(3, Buffer.alloc(mib + 1))]))
-  const stored = entry(3, Buffer.alloc(mib), [], { level: 0 })
+  checkPack(pack(Array(8192).fill(empty)))
+  reject(pack(Array(8193).fill(empty)))
+  const full = entry(3, Buffer.alloc(4 * mib))
+  checkPack(pack(Array(16).fill(full)))
+  reject(pack([...Array(16).fill(full), entry(3, "x")]))
+  reject(pack([entry(3, Buffer.alloc(4 * mib + 1))]))
+  const stored = entry(3, Buffer.alloc(4 * mib), [], { level: 0 })
+  checkPack(pack(Array(3).fill(stored)))
   reject(pack(Array(4).fill(stored)))
   // A small declared size must also cap zlib, even with a valid pack checksum.
   reject(pack([Buffer.concat([Buffer.from([0x31]), deflateSync(Buffer.alloc(mib + 1))])]))
@@ -81,14 +82,14 @@ test("Git: pack accounts for delta targets and checks copy and literal sizes", (
   const base = entry(3, data)
   const id = createHash("sha1").update("blob 65536\0").update(data).digest()
   const delta = (body) => entry(7, [128, 128, 4, ...body], id)
-  const copies = Array(16).fill(0x80) // Each copy with no length produces 64 KiB.
-  const full = delta([128, 128, 64, ...copies])
-  const entries = [base, ...Array(7).fill(full)]
-  // Each delta consumes one MiB plus two three-byte sizes and the copy opcodes.
-  const remaining = mib - data.length - 7 * (6 + copies.length)
+  const copies = Array(64).fill(0x80) // Each copy with no length produces 64 KiB.
+  const full = delta([128, 128, 128, 2, ...copies])
+  const entries = [base, ...Array(15).fill(full)]
+  // Each delta consumes four MiB plus its two sizes and the copy opcodes.
+  const remaining = 4 * mib - data.length - 15 * (7 + copies.length)
   checkPack(pack([...entries, entry(3, Buffer.alloc(remaining))]))
   reject(pack([...entries, entry(3, Buffer.alloc(remaining + 1))]))
-  reject(pack([base, delta([129, 128, 64, ...copies, 1, 33])]))
+  reject(pack([base, delta([129, 128, 128, 2, ...copies, 1, 33])]))
   reject(pack([base, delta([1, 0x80])]))
   reject(pack([base, delta([128, 128, 4, 0x81, 1])]))
   reject(pack([base, delta([1, 1])]))

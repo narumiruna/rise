@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer"
+import { deflateSync } from "node:zlib"
 import type { Workspace } from "@cloudflare/computer"
 import { createGitClient, type GitClient } from "@cloudflare/computer/git"
-import { checkPack } from "./git-pack"
+import { checkPack, packLimits } from "./git-pack"
 
-export const fileLimit = 512
+export const fileLimit = 4096
 const MiB = 1024 * 1024
 
 export type CloneRequest = { url: string; dir: string }
@@ -52,7 +53,7 @@ export function cloneRequest(text: string, url: string, dir?: string): CloneRequ
 
 // Only the two requests made by a single anonymous shallow clone can leave Rise.
 function transport(download?: Download): typeof fetch {
-  let remaining = 4 * MiB
+  let remaining = packLimits.bytes
   let calls = 0
   return async (input, init) => {
     check(download)
@@ -86,60 +87,85 @@ function transport(download?: Download): typeof fetch {
       await response.body?.cancel()
       throw new Error("Git server unavailable")
     }
-    const reader = response.body.getReader()
-    const bytes = new Uint8Array(list ? 512 * 1024 : remaining)
+    // Count actual bytes without allocating the full download budget up front.
     let size = 0
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        check(size + value.length <= bytes.length)
-        bytes.set(value, size)
-        size += value.length
-      }
-    } finally {
-      await reader.cancel()
-    }
-    remaining -= size
-    return new Response(bytes.subarray(0, size), { headers: { "Content-Type": type } })
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          signal.throwIfAborted()
+          size += chunk.byteLength
+          remaining -= chunk.byteLength
+          check(remaining >= 0 && (!list || size <= 2 * MiB))
+          controller.enqueue(chunk)
+        },
+      }),
+    )
+    // The Git packet reader can stop before EOF. Check the complete response
+    // before handing it any packets, including when Content-Length is absent.
+    const data = await new Response(body).arrayBuffer()
+    return new Response(data, { headers: { "Content-Type": type } })
   }
 }
 
-// Check the entire checkout before the SDK schedules parallel writes. A single
-// packed blob or tree can occur many times in the working directory.
-async function inspectTree(client: GitClient, dir: string, target: string, signal: AbortSignal) {
+// Even clone({ paths: [] }) walks the top-level directories. Validate the
+// expanded tree when Computer writes the pack index, before that first walk.
+async function inspectTree(
+  client: GitClient,
+  dir: string,
+  { request, signal }: Download,
+  fullTrees: Set<string>,
+  saveTree: (oid: string, content: Buffer) => void,
+) {
   const head = await client.revParse({ dir, ref: "refs/remotes/origin/HEAD" })
   const files = new Set<string>()
-  const sizes = new Map<string, number>()
+  const blobs = new Map<string, { size: number; paths: { path: string; mode: number }[] }>()
   let bytes = 0
   let entries = 0
   async function visit(ref: string, prefix: string) {
+    // A small subtree can have a large delta base. Save a standard loose
+    // tree once so both checkout and future status walks skip that base.
+    if (prefix && !fullTrees.has(ref)) {
+      check(/^[0-9a-f]{40}$/.test(ref))
+      const object = await client.catFile({ dir, oid: ref })
+      check(object.type === "tree")
+      const header = Buffer.from(`tree ${object.bytes.length}\0`)
+      saveTree(ref, deflateSync(Buffer.concat([header, object.bytes])))
+      fullTrees.add(ref)
+    }
     for (const entry of await client.lsTree({ dir, ref })) {
       signal.throwIfAborted()
       const path = prefix + entry.path
-      check(++entries <= 1024 && validPart(entry.path) && target.length + 1 + path.length <= 512)
+      check(
+        ++entries <= 8192 && validPart(entry.path) && request.dir.length + 1 + path.length <= 512,
+      )
       if (entry.mode === "040000") {
         await visit(entry.oid, `${path}/`)
       } else {
         check(entry.mode === "100644" || entry.mode === "100755")
         check(!files.has(path) && files.size < fileLimit)
         files.add(path)
-        const size =
-          sizes.get(entry.oid) ?? (await client.catFile({ dir, oid: entry.oid })).bytes.length
-        sizes.set(entry.oid, size)
-        bytes += size
-        check(size <= MiB && bytes <= 8 * MiB)
+        let blob = blobs.get(entry.oid)
+        if (!blob) {
+          const object = await client.catFile({ dir, oid: entry.oid })
+          check(object.type === "blob" && object.bytes.length <= packLimits.objectBytes)
+          blob = { size: object.bytes.length, paths: [] }
+          blobs.set(entry.oid, blob)
+        }
+        bytes += blob.size
+        check(bytes <= packLimits.expandedBytes)
+        blob.paths.push({ path, mode: entry.mode === "100755" ? 0o755 : 0o644 })
       }
     }
   }
   await visit(head, "")
-  return { head, files }
+  return { head, files, blobs, bytes }
 }
 
 // The SDK's default VFS is not confined to a single repo. Use its adapter
 // seam, not a shell. This root is either new staging or a published checkout.
 function scopedClient(ws: Workspace, dir: string, download?: Download) {
   let tree: Awaited<ReturnType<typeof inspectTree>> | undefined
+  let fullTrees: Set<string> | undefined
   const sizes = new Map<string, number>()
   let bytes = 0
   function path(p: string) {
@@ -186,28 +212,43 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           if (!download && p === `${dir}/.git/index`) return // Ignore stat cache refreshes on queries.
           check(download)
           const relative = p.slice(dir.length + 1)
-          const metadata = relative.startsWith(".git/")
+          check(relative.startsWith(".git/"))
           const size = Buffer.byteLength(data)
-          check(metadata || (tree?.files.has(relative) && size <= MiB))
           const next = bytes - (sizes.get(p) ?? 0) + size
           check(next <= download.capacity)
           const pack = relative.startsWith(".git/objects/pack/")
           if (pack && p.endsWith(".pack")) {
             check(typeof data !== "string")
-            checkPack(data)
+            fullTrees = checkPack(data)
           }
           fs.writeFileSync(p, data, options)
           sizes.set(p, size)
           bytes = next
-          // Computer 0.11.6 writes the pack before inflating it, then writes
-          // its index before checkout. Refuse worktree writes until both pass.
-          if (pack && p.endsWith(".idx"))
-            tree = await inspectTree(client, dir, download.request.dir, download.signal)
+          if (pack && p.endsWith(".idx")) {
+            check(!tree && fullTrees)
+            tree = await inspectTree(client, dir, download, fullTrees, (oid, content) => {
+              const folder = path(`${dir}/.git/objects/${oid.slice(0, 2)}`)
+              bytes += content.length
+              check(bytes <= download.capacity)
+              fs.mkdirSync(folder, { recursive: true })
+              fs.writeFileSync(`${folder}/${oid.slice(2)}`, content)
+            })
+            bytes += tree.bytes
+            check(bytes <= download.capacity)
+          }
         },
       },
     }),
   })({ ws })
-  return { client, inspect: () => ({ tree, bytes }) }
+  return {
+    client,
+    get bytes() {
+      return bytes
+    },
+    get tree() {
+      return tree
+    },
+  }
 }
 
 export function localGit(ws: Workspace, dir: string) {
@@ -215,13 +256,50 @@ export function localGit(ws: Workspace, dir: string) {
 }
 
 export async function checkout(ws: Workspace, dir: string, download: Download): Promise<Checkout> {
-  const { client, inspect } = scopedClient(ws, dir, download)
-  await client.clone({ url: download.request.url, dir, depth: 1, singleBranch: true, noTags: true })
-  const { tree, bytes } = inspect()
+  const repo = scopedClient(ws, dir, download)
+  const { client } = repo
+  await client.clone({
+    url: download.request.url,
+    dir,
+    depth: 1,
+    singleBranch: true,
+    noTags: true,
+    paths: [],
+  })
+  const { tree } = repo
+  check(tree)
+  // Computer resolves all missing files in parallel, including their delta
+  // bases. Materialize one blob at a time and share it across matching paths.
+  const fs = ws.provider()
+  let count = 0
+  let bytes = 0
+  for (const [oid, blob] of tree.blobs) {
+    const { bytes: data } = await client.catFile({ dir, oid })
+    check(data.length === blob.size)
+    const content = Buffer.from(data.buffer, data.byteOffset, data.length)
+    for (const { path, mode } of blob.paths) {
+      if (!count || count === 512 || bytes + blob.size > 8 * MiB) {
+        check(await download.permitted())
+        count = bytes = 0
+      }
+      download.signal.throwIfAborted()
+      const full = `${dir}/${path}`
+      if (path.includes("/"))
+        fs.mkdirSync(full.slice(0, full.lastIndexOf("/")), { recursive: true })
+      fs.writeFileSync(full, content, { mode })
+      count++
+      bytes += blob.size
+    }
+  }
+  // Only build the index for the files already on disk. The adapter refuses
+  // SDK writes outside .git, so a mismatch cannot trigger a second checkout.
+  check(await download.permitted())
+  download.signal.throwIfAborted()
+  await client.checkout({ dir, ref: "HEAD", paths: ["."] })
   const branch = await client.currentBranch({ dir })
   const files = await client.lsFiles({ dir })
-  check(tree && branch && tree.head === (await client.revParse({ dir, ref: "HEAD" })))
+  check(branch && tree.head === (await client.revParse({ dir, ref: "HEAD" })))
   check(tree.files.size === files.length && files.every((p) => tree.files.has(p)))
   check((await client.status({ dir })).length === 0)
-  return { ...download.request, head: tree.head, branch, files: files.length, bytes }
+  return { ...download.request, head: tree.head, branch, files: files.length, bytes: repo.bytes }
 }

@@ -4,24 +4,25 @@ import { createModels } from "@earendil-works/pi-ai/models"
 import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
-import { localGit } from "../src/agent/git-client.ts"
+import { checkout, localGit } from "../src/agent/git-client.ts"
 import { defaultModel } from "../src/agent/models.ts"
 import { directoryFor, Repositories, stage, workspacePath } from "../src/agent/repositories.ts"
-import { selectStore } from "../src/agent/workspace.ts"
+import { selectStore, workspaceTools } from "../src/agent/workspace.ts"
 import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
 export { default } from "../src/index.ts"
 
 export class ChatAccess extends Access {
-  holdGitConfirmation(id) {
+  holdGitCheck(id, phase) {
     this.holdChat = id
+    this.holdPhase = phase
   }
 
   jobStatus(id, model, servers, requireGit) {
     const status = super.jobStatus(id, model, servers, requireGit)
     if (!requireGit || status !== "ready" || id !== this.holdChat) return status
     return this.env.CHATS.getByName(String(id))
-      .awaitingGitConfirmation()
+      .atGitCheck(this.holdPhase)
       .then(async (waiting) => {
         if (waiting) {
           this.holdChat = undefined
@@ -120,9 +121,83 @@ export class ChatSession extends Session {
     storage.kv.put("git-job", job)
   }
 
-  async awaitingGitConfirmation() {
+  async checkoutStats(request, oid) {
+    const workspace = new Workspace({ storage: this.ctx.storage })
+    const fs = workspace.provider()
+    const dir = stage(0)
+    const stats = { rootReads: 0, packedReads: 0, files: null }
+    const guard = new AbortController()
+    const list = fs.readdirSync.bind(fs)
+    fs.readdirSync = (path, options) => {
+      if (path === dir) stats.rootReads++
+      return list(path, options)
+    }
+    // Computer looks for a loose object before each packed object read.
+    if (oid) {
+      const loose = `${dir}/.git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+      const read = fs.readFileSync.bind(fs)
+      fs.readFileSync = (path, options) => {
+        if (path === loose && !fs.existsSync(path) && ++stats.packedReads > 2) guard.abort()
+        return read(path, options)
+      }
+    }
+    try {
+      const result = await checkout(workspace, dir, {
+        request,
+        permitted: async () => true,
+        capacity: 256 * 1024 * 1024,
+        signal: AbortSignal.any([guard.signal, AbortSignal.timeout(30000)]),
+      })
+      stats.files = result.files
+      stats.changes = await localGit(workspace, dir).status({ dir })
+    } catch (err) {
+      stats.error = err.message
+    } finally {
+      await workspace.fs.rm(dir, { recursive: true, force: true })
+    }
+    return stats
+  }
+
+  async grepStats(query) {
+    const repos = new Repositories(this.ctx.storage)
+    const job = {
+      destination: JSON.stringify([defaultModel.provider, null, 0]),
+      permitted: async () => true,
+    }
+    const tool = workspaceTools(repos, () => job).find((item) => item.name === "grep")
+    const fs = repos.workspace.fs
+    const grep = fs.grep.bind(fs)
+    let peak = 0
+    let active = 0
+    fs.grep = async (pattern, dir, options) => {
+      active += options.limit
+      peak = Math.max(peak, active)
+      try {
+        // Fail before collecting a page that could exceed Worker memory.
+        if (active > 4) throw new Error("Too many rows in flight")
+        return await grep(pattern, dir, options)
+      } finally {
+        active -= options.limit
+      }
+    }
+    const search = () => tool.execute({ query }, { callId: "test" }, {})
+    const results = await Promise.all([search(), search()])
+    return { peak, failed: results.map((r) => r.isError === true) }
+  }
+
+  stagedFiles() {
     const { storage } = this.ctx
-    if (storage.kv.get("git-job")?.phase !== "reserved") return false
+    const job = storage.kv.get("git-job")
+    if (job?.phase !== "downloading") return []
+    const fs = new Workspace({ storage }).provider()
+    const root = stage(job.id)
+    return fs.existsSync(root) ? fs.readdirSync(root).filter((name) => name !== ".git") : []
+  }
+
+  async atGitCheck(phase) {
+    const { storage } = this.ctx
+    if (storage.kv.get("git-job")?.phase !== phase) return false
+    if (phase === "downloading") return this.stagedFiles().length > 0
     const root = await open(storage)
     return root.commit(
       async (tx) => (await tx.doc(CodemodeStoreDoc, root.id)).values.writes === 1,

@@ -373,8 +373,8 @@ async function send(id, update, text, extra = {}) {
   return reply.text
 }
 
-async function delivered(id, messageId) {
-  for (let i = 0; i < 250; i++) {
+async function delivered(id, messageId, timeoutMs = 5000) {
+  for (let i = 0; i < timeoutMs; i += 20) {
     const result = deliveries.find(
       (item) => item.chat_id === id && item.reply_parameters.message_id === messageId,
     )
