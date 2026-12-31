@@ -292,6 +292,8 @@ export class McpServers {
       }
     } catch (error) {
       record(null)
+      // Show the rejected grant first. Retrying the draft then opens consent.
+      if (error instanceof McpFailure && error.code === "unexpectedScope") throw error
       if (reconnectDraft()) return info()
       if (authMode === "none" && error instanceof McpChallenge && error.status === 401)
         return info(error)

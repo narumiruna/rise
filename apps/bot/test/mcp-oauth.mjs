@@ -360,6 +360,45 @@ export function registerMcpOAuthTests({
     assert.equal(remote.registrations.length, 2)
   })
 
+  test("MCP OAuth: draft refresh reports unexpected scopes before offering reauthorization", async () => {
+    const post = await setup("draft-refresh-scope")
+    remote.lifetime = 30
+    const draft = await post("/oauth/finish", await start(post))
+    remote.tokenScope = "read write"
+    assert.deepEqual(await post("/discover", draft, 502), { error: "unexpectedScope" })
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    assert.equal(remote.authorized.length, 0)
+    const retry = await post("/discover", draft)
+    assert.deepEqual(retry.connection, { ...connection, ...draft })
+    assert.equal(retry.oauth.scope, "read")
+    assert.equal(await server(), undefined)
+    remote.lifetime = 3600
+    remote.tokenScope = "read"
+    assert.ok((await connect(post, undefined, draft)).enabled)
+    assert.equal(remote.registrations.length, 1)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+  })
+
+  test("MCP OAuth: reserve space for offline access without enlarging the API scope budget", async () => {
+    const post = await setup("offline-limit")
+    const scope = "a".repeat(2048)
+    remote.override = { scopes_supported: [scope, "offline_access"] }
+    remote.challengeScope = scope
+    remote.expectedScope = `${scope} offline_access`
+    remote.tokenScope = `offline_access ${scope}`
+    const saved = await connect(post)
+    assert.equal(remote.registrations[0].scope, remote.expectedScope)
+    await advance(3601)
+    const input = { ...connection, revision: saved.revision }
+    await post("/discover", input)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    remote.challengeScope = `${scope}b`
+    const review = { ...input, login: true }
+    assert.equal((await post("/discover", review, 409)).error, "limit")
+    remote.override = undefined
+    assert.equal((await post("/discover", review, 409)).error, "limit")
+  })
+
   test("MCP OAuth: a long supported scope still permits a registered authorization URL", async () => {
     const post = await setup("long-scope")
     remote.expectedScope = remote.challengeScope = "a".repeat(2048)
