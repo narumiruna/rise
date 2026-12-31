@@ -5,6 +5,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { defaultModel } from "../src/agent/models.ts"
+import { directoryFor, stage, workspacePath } from "../src/agent/repositories.ts"
 import { selectStore } from "../src/agent/workspace.ts"
 import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
@@ -51,6 +52,48 @@ export class ChatSession extends Session {
     this.ctx.storage.sql.exec(
       "INSERT INTO telegram_inbox (payload) VALUES (?)",
       JSON.stringify(input),
+    )
+  }
+
+  gitState() {
+    const { storage } = this.ctx
+    const fs = new Workspace({ storage }).provider()
+    const repos = storage.sql.exec("SELECT * FROM git_repos ORDER BY root").toArray()
+    return {
+      repos,
+      phase: storage.kv.get("git-job")?.phase,
+      staging: fs.readdirSync("/").filter((name) => name.startsWith("git-stage-")),
+    }
+  }
+
+  seedGit(input, request, phase) {
+    const { storage } = this.ctx
+    const fs = new Workspace({ storage }).provider()
+    const root = directoryFor(JSON.stringify([defaultModel.provider, null, 0]))
+    fs.mkdirSync(`${root}/empty`, { recursive: true })
+    const { id } = storage.sql
+      .exec(
+        "INSERT INTO telegram_inbox (payload) VALUES (?) RETURNING id",
+        JSON.stringify({ ...input, git: true }),
+      )
+      .one()
+    const job = { id, request, phase }
+    if (phase === "downloading") {
+      fs.mkdirSync(stage(id))
+      fs.writeFileSync(`${stage(id)}/partial`, "incomplete")
+    } else {
+      const repo = storage.sql
+        .exec("SELECT * FROM git_repos WHERE root = ?", workspacePath(root, request.dir))
+        .one()
+      job.repo = { ...request, ...repo, branch: "main" }
+    }
+    storage.kv.put("git-job", job)
+  }
+
+  setGitUsage(bytes) {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO git_repos VALUES ('/other/account', 'fixture', ?, 1)",
+      bytes,
     )
   }
 

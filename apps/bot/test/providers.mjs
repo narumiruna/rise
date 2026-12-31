@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all"
+import { clonePrompt, duringTransfer, serve, traffic } from "./git.mjs"
 import { duringScript, scriptPrompt, scriptResponse } from "./workspace.mjs"
 
 const gemma = { provider: "cloudflare-workers-ai", modelId: "@cf/google/gemma-4-26b-a4b-it" }
@@ -365,6 +366,37 @@ export function registerProviderTests({
     assert.doesNotMatch(upstream.at(-1).messages, /workspace 9[0-4]|B3|rise-%5B/)
     await select(gemma)
     assert.match(await round(96, "A3"), /\["A2","A2"\]/)
+  })
+
+  test("Git: switching accounts isolates repositories and key rotation cancels pending transfers", async () => {
+    const id = 8132
+    await restart("git-providers")
+    await save(custom)
+    await connect("private-studio-key")
+    const select = (current) => policy(current, [gemma, selection])
+    await select(gemma)
+    await admin(id, "approve")
+    serve()
+    await send(id, 501, clonePrompt(501))
+    assert.match((await delivered(id, 501)).text, /已複製/)
+    const inspect = async (n) => {
+      const code = 'return await tools.git_branch({dir:"/workspace/demo"}).catch(()=>"absent")'
+      await send(id, n, scriptPrompt(n, code))
+      return (await delivered(id, n)).text
+    }
+    await select(selection)
+    assert.match(await inspect(502), /absent/)
+    await select(gemma)
+    assert.match(await inspect(503), /main/)
+    assert.equal(traffic.length, 2)
+    await select(selection)
+    await duringTransfer(
+      () => send(id, 504, clonePrompt(504)),
+      () => connect("private-studio-key"),
+    )
+    assert.match(await inspect(505), /absent/)
+    assert.equal(traffic.length, 1)
+    assert.ok(!deliveries.some((d) => d.chat_id === id && d.reply_parameters.message_id === 504))
   })
 
   test("Workspace: background summaries cannot retry under a new credential revision", async () => {

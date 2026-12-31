@@ -6,10 +6,11 @@ import {
   type McpTarget,
   runMcp,
 } from "../mcp-client"
+import type { CloneRequest } from "./git-client"
 import type { WorkspaceJob } from "./workspace"
 
 export type McpJob = WorkspaceJob & {
-  script?: { taskId: number; live(): boolean }
+  script?: { taskId: number; live(): boolean; clone?: CloneRequest }
   markDispatched(): void
   authorizeMcp(server: string, live: () => boolean): Promise<McpTarget | undefined>
   recoverMcp(server: string, ...args: Parameters<McpRecover>): ReturnType<McpRecover>
@@ -45,7 +46,7 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
         const { abortSignal } = context
         const job = current()
         const script = job?.script
-        if (!job || !script) throw new Error("Access denied")
+        if (!job || !script || job.git?.analysis) throw new Error("Access denied")
         const parent = await api.commit(async (tx) => {
           const task = (await tx.task(api.taskId))?.input as ToolTaskInput | undefined
           return task?.kind === "nested" ? task.parent : undefined

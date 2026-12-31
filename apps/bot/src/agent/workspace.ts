@@ -1,4 +1,3 @@
-import { Workspace } from "@cloudflare/computer"
 import {
   type CreatePiToolsOptions,
   type CreatePiToolsResult,
@@ -14,6 +13,8 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
+import type { GitScope } from "./git-tools"
+import { directoryFor, pageBytes as maxBytes, type Repositories } from "./repositories"
 
 const owner = defineDoc<{ destination?: string }>({
   kind: "rise.workspace.owner",
@@ -52,23 +53,23 @@ export async function selectStore(root: Conversation, destination: string) {
 
 const names = new Set(["read", "write", "edit", "ls", "find", "grep"])
 const root = "/workspace"
-const maxBytes = 32 * 1024
 const limits = { root, read: { maxBytes }, write: { maxBytes }, edit: { maxBytes } }
 
 export type WorkspaceJob = {
   destination: string
+  git?: GitScope
   permitted: () => Promise<boolean>
 }
 
 // confineWorkspace checks lstat on each path segment below root. Map the
 // paths on the filesystem side so file contents and diffs stay untouched.
-function scopedTools(workspace: Workspace, destination: string) {
-  const fs = workspace.fs
-  const directory = `/rise-${encodeURIComponent(destination)}`
+function scopedTools(repos: Repositories, destination: string, analysis?: string) {
+  const fs = repos.workspace.fs
+  const directory = directoryFor(destination)
   function physical(path: string) {
-    if (path.length > 512 || (path !== root && !path.startsWith(`${root}/`)))
-      throw new Error("Invalid path")
-    return directory + path.slice(root.length)
+    if (analysis && path !== analysis && !path.startsWith(`${analysis}/`))
+      throw new Error("Outside repository")
+    return repos.filePath(directory, path)
   }
   function visible<T extends { path: string }>(entry: T) {
     if (entry.path !== directory && !entry.path.startsWith(`${directory}/`))
@@ -76,29 +77,43 @@ function scopedTools(workspace: Workspace, destination: string) {
     return { ...entry, path: root + entry.path.slice(directory.length) }
   }
   const files: CreatePiToolsOptions["workspace"]["fs"] & Pick<typeof fs, "lstat"> = {
-    lstat: (path) => fs.lstat(physical(path)),
+    lstat: (path) => fs.lstat(path === root ? directory : physical(path)),
     stat: (path) => fs.stat(physical(path)),
     readFile: (path, options) => fs.readFile(physical(path), options ?? {}),
-    readdir: (path, options) => fs.readdir(physical(path), options),
-    mkdir: (path, options) => fs.mkdir(physical(path), options),
+    async readdir(path, options) {
+      const dir = physical(path)
+      if (!repos.get(dir)) return fs.readdir(dir, options)
+      const { offset = 0, limit = Infinity } = options ?? {}
+      return (await fs.readdir(dir))
+        .filter((entry) => entry.name !== ".git")
+        .slice(offset, offset + limit)
+    },
+    mkdir(path, options) {
+      if (analysis) throw new Error("Read only")
+      return repos.mkdir(directory, path, options)
+    },
     writeFile(path, content, options) {
       // edit.maxBytes checks the input file, not its replacement.
-      if (content.byteLength > maxBytes) throw new Error("File too large")
-      return fs.writeFile(physical(path), content, options)
+      if (analysis) throw new Error("Read only")
+      return repos.write(directory, path, content, options)
     },
     async rm() {
       throw new Error("Deletion is unavailable")
     },
     async find(path, pattern, options) {
-      return (await fs.find(physical(path), pattern, options)).map(visible)
+      const dir = physical(path)
+      const exclude = repos.exclusions(dir, directory, (options as { exclude?: string[] })?.exclude)
+      return (await fs.find(dir, pattern, { ...options, exclude })).map(visible)
     },
     async grep(pattern, path, options) {
       if (options?.regex) throw new Error("Use literal search")
-      return (await fs.grep(pattern, physical(path), options)).map(visible)
+      const dir = physical(path)
+      const exclude = repos.exclusions(dir, directory, options?.exclude)
+      return (await fs.grep(pattern, dir, { ...options, exclude })).map(visible)
     },
   }
   const tools = createPiTools({ workspace: { fs: files }, ...limits })
-  return { destination, directory, execute: tools.execute }
+  return { destination, directory, analysis, execute: tools.execute }
 }
 
 // Pi truncates text after serialization, which would break a JSON page.
@@ -138,11 +153,8 @@ async function boundedResult(
   }
 }
 
-export function workspaceTools(
-  storage: DurableObjectStorage,
-  current: () => WorkspaceJob | undefined,
-) {
-  const workspace = new Workspace({ storage })
+export function workspaceTools(repos: Repositories, current: () => WorkspaceJob | undefined) {
+  const { workspace } = repos
   const declarations = createPiTools({ workspace, ...limits }).tools.filter(({ name }) =>
     names.has(name),
   )
@@ -174,8 +186,10 @@ export function workspaceTools(
         const job = current()
         if (!job || !(await job.permitted()) || job !== current()) throw new Error("Access denied")
         abortSignal?.throwIfAborted()
-        if (cached?.destination !== job.destination)
-          cached = scopedTools(workspace, job.destination)
+        const analysis = job.git?.analysis
+        if (analysis && (name === "write" || name === "edit")) throw new Error("Read only")
+        if (cached?.destination !== job.destination || cached.analysis !== analysis)
+          cached = scopedTools(repos, job.destination, analysis)
         const { directory, execute } = cached
         const input = args as JsonObject
         const { path } = input
@@ -185,15 +199,22 @@ export function workspaceTools(
         if (name === "grep" && typeof input.limit === "number" && input.limit > 32)
           throw new Error("Request up to 32 matches per page")
         try {
-          await workspace.fs.mkdir(directory, { recursive: true })
+          if (!analysis) await workspace.fs.mkdir(directory, { recursive: true })
           if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
           const result = await boundedResult(execute, name, api.callId, input, abortSignal)
-          if (result) return result
+          if (result) {
+            if (job.git?.analysis) job.git.inspected = true
+            return result
+          }
         } catch {
           abortSignal?.throwIfAborted()
         }
         // The filesystem's raw errors can contain physical paths.
-        return { isError: true, output: [{ type: "text", text: `${name} failed in /workspace` }] }
+        const hint = name === "read" ? ". Use a text file with lines shorter than 32 KiB." : ""
+        return {
+          isError: true,
+          output: [{ type: "text", text: `${name} failed in /workspace${hint}` }],
+        }
       },
     }),
   )

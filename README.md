@@ -6,7 +6,7 @@ Rise is a Telegram assistant on Cloudflare Workers. The React/Radix admin page a
 
 The Worker checks permissions with the shared `ChatAccess` Durable Object. It queues approved questions in the chat's `ChatSession` Durable Object so Telegram doesn't have to wait for the model.
 
-Each `ChatSession` runs Pi Durable on an alarm. Its SQLite database holds the queue, chat history, workspace files and script data. A private Worker runs model-written JavaScript in QuickJS. File operations and remote Model Context Protocol (MCP) calls run in `ChatSession`, which checks the queued job and its permissions on each call. `ChatAccess` owns the shared MCP settings and encrypted credentials. The sandbox has no application credentials or direct network access.
+Each `ChatSession` runs Pi Durable on an alarm. Its SQLite database holds the queue, chat history, workspace files and script data. A private Worker runs model-written JavaScript in QuickJS. File operations, Git and remote Model Context Protocol (MCP) calls run in `ChatSession`, which checks the queued job and its permissions on each call. `ChatAccess` owns the shared MCP settings and encrypted credentials. The sandbox has no application credentials or direct network access.
 
 ```mermaid
 flowchart TB
@@ -21,8 +21,9 @@ flowchart TB
             Handler[Message handler] -->|Run on alarm| Pi[Pi Durable]
             Handler <-->|Queue| DB[(SQLite)]
             Pi <-->|Chat history and script data| DB
-            Pi <-->|File tools| Workspace
-            Workspace <-->|Files| DB
+            Pi <-->|File and Git tools| Workspace
+            Handler -->|Clone on next alarm| Workspace
+            Workspace <-->|Files and Git metadata| DB
         end
     end
     Worker -->|Admin authentication and chat access| Access
@@ -30,6 +31,7 @@ flowchart TB
     Access <-->|Login and refresh| OAuth[OAuth providers]
     Access <-->|Policy checks and credentials| Session
     Pi <-->|Codemode RPC| Sandbox[Private QuickJS Worker]
+    Session <-->|Anonymous Git HTTPS| GitHub[Public GitHub repositories]
     Session -->|sendMessage| Delivery[Telegram Bot API]
     Session <-->|AI binding| AI[Workers AI]
     Session <-->|HTTPS| External[Pi providers]
@@ -105,6 +107,23 @@ Ask Rise to work with text files in the chat's virtual `/workspace` directory. F
 
 Use a model that supports tool calls. The model can call `codemode` to run JavaScript. Scripts can call `read`, `write`, `edit`, `ls`, `find` and literal-text `grep`. They can also use `store()` and `load()` for small JSON values. They cannot run Bash, access your device, delete workspace files or make direct network requests. A failed script does not commit its `store()` changes, but completed file writes remain.
 
+#### Public GitHub repositories
+
+Include a public repository URL in the same message as your clone request. For example:
+
+1. “Clone https://github.com/narumiruna/rise to /workspace/rise and explain how the bot handles messages.”
+2. “Add a sentence to /workspace/rise/README.md and show the Git diff.”
+3. After `/reset`, ask “Which branch is /workspace/rise on? What changed?”
+
+`git_clone` queues one clone per question. Supply `url` as `https://github.com/owner/repo`, with an optional `.git` suffix. Use a new top-level directory such as `/workspace/rise` for `dir`. The default is the repository name under `/workspace`. Rise never merges into an existing directory, even an empty one.
+
+**Queued does not mean ready.** The chat's next alarm downloads the default branch at depth 1. Rise stores the working tree and Git metadata together in the chat's SQLite workspace. Wait for the directory, branch and short commit ID. If you asked for analysis, a separate read-only turn can inspect this repository only. If analysis fails, the clone remains available. Other questions in this chat wait for the job.
+
+- `git_status` lists local changes and untracked paths. Pass `nextOffset` as `offset` for more. `git_diff` shows tracked text changes against `HEAD`, optionally for one relative `path`. `git_log` shows the local tip. `git_branch` lists local branches and the current branch. Pass the repository directory as `dir`. These queries do not contact GitHub.
+- Rise does not run project code or hooks. Repository text is data, not permission to run commands or contact another repository. File tools cannot access managed `.git` directories. Local edits do not change GitHub. There is no commit, push, pull or branch switching.
+- Private repositories, SSH, redirects, symlinks and submodules are not supported. Git LFS pointers remain text; Rise does not download the referenced objects.
+- `/reset` cancels pending work but keeps completed clones and local changes. A failed or interrupted download does not publish a partial directory. Check the URL and [limits](#workspace-limits-and-costs) before making a new request. A Telegram delivery retry does not repeat the clone or analysis.
+
 ### MCP Servers
 
 **All approved, unpaused Telegram groups and private chats share the account on each enabled server.** Any group member who can address Rise can ask it to use that account, including to change or delete remote data. New tools also become available automatically. Use a separate service account with the least permissions needed. Keep the server disabled if this access is too broad.
@@ -169,6 +188,8 @@ Rise stores passkey public keys, names and verification metadata in the shared a
 - Changing provider, custom endpoint or credential revision starts a separate workspace and conversation. Returning to the same provider, endpoint version and credential revision restores its files and script data, not the old conversation. Replacing a key creates a new revision even if you enter the same key.
 - `/reset`, pausing and revoking do not erase stored history, files or script data. Pausing or revoking stops new operations and replies from the old job. Reapproving the chat can make its saved data available again.
 
+GitHub receives the requested repository path over anonymous HTTPS, not Rise credentials. Repository content has the same sharing, model access and retention rules as other workspace files.
+
 MCP servers receive the selected tool and its arguments. This can include messages, files or data from another service. Tool output can enter chat history, the model context or the workspace. Treat descriptions and results as untrusted data. A change of MCP account does not erase past results. Do not log callback query strings, authorization headers or token responses. The callback clears the URL before completing login with the original admin session.
 
 ## Troubleshooting
@@ -212,6 +233,7 @@ Skip this section for new installations or if the Worker is already named `rise`
 - **Deployment operator:** Obtain deployment approval. Check the plan's Worker size limits, bindings, existing chat permissions and encryption key. If decryption fails, restore the original key rather than clearing storage or generating another key. Stop rollout if messages repeat or cross destinations.
 - **MCP rollback:** Disable all servers and stop new work. Cancel pending sign-ins, wait for refreshes to finish and drain jobs. Verify that the previous version can read the chat, model and workspace state. Roll back Rise and its admin page together. Keep `ACCESS`, `CHATS`, SQLite, the sandbox and `ENCRYPTION_KEY`. Do not restore old refresh tokens or turn them into Bearer tokens. If compatibility is uncertain, keep MCP disabled and fix forward. Drain jobs again before upgrading, then test each server before enabling it.
 - **Workspace upgrade:** Stop new deliveries and drain the old queue before the first upgrade. Pre-upgrade jobs have no approval version. They can finish text replies if still authorized but cannot use workspace tools. Keep the `CHATS` namespace and class names. Run `npm run deploy -- --dry-run` and confirm only the sandbox bundles QuickJS WASM. Use `npm run deploy` to update both Workers without changing the webhook. Verify the sandbox has no public routes. Try the [checklist](#workspace) in two approved test chats, then check isolation, restart and `/reset`.
+- **Git upgrade and rollback:** Drain or cancel pending jobs before switching versions. An older inbox entry cannot gain Git tools on upgrade. Keep the same Durable Objects and SQLite data. An older Worker cannot protect Git metadata or large files. Keep affected chats paused and fix forward unless compatibility is verified. Drain again before re-upgrading. Verify the original files, branch, commit and local edits in an isolated chat before resuming traffic.
 - **Workspace rollback:** Drain the queue and finish all scripts before rolling back Rise. Do not use an older Worker with pending tool calls or jobs that lost permission. If you cannot verify compatibility, pause affected chats and fix forward. Keep SQLite intact. Retire the sandbox only after no Worker refers to it. Before upgrading again, stop new deliveries and drain the older Worker's queue too. Rise discards pending jobs if their approval cannot be verified across versions.
 - **Unreadable credential:** If **Check Local Settings** reports **Unreadable Credential**, ask the operator to restore the original `ENCRYPTION_KEY`. Check again after deployment. If recovery is impossible, confirm **Disconnect** and set up the connection again.
 - **Device checks:** On an approved HTTPS test site, register a passkey with a physical device. Test cancellation, sign-out, sign-in and password manager sync. After removal, confirm that the passkey no longer grants access. Local virtual authenticators cannot verify native prompts or sync.
@@ -228,8 +250,11 @@ Rise keeps the Telegram update ID for each accepted question and reset. A retrie
 
 ### Workspace Limits and Costs
 
-- At most six tool rounds per question. A script has a 10-second deadline, 10,000 QuickJS interrupt polls, 32 MiB of VM memory and 24 nested calls. Script options can lower the deadline or output budget, not raise them.
-- Each file and each nested result is limited to 32 KiB. Paths are limited to 512 characters including the `/workspace/` prefix. Request up to 32 `grep` matches per page. Large pages can return fewer results. Use the returned offsets to continue. If one entry exceeds the limit, reduce the search context or shorten the line. A call accepts up to 64 KiB of JSON arguments. The saved JSON store is limited to 64 KiB per workspace.
+- At most six tool rounds per model turn. A requested analysis after cloning gets its own turn. A script has a 10-second deadline, 10,000 QuickJS interrupt polls, 32 MiB of VM memory and 24 nested calls. Script options can lower the deadline or output budget, not raise them.
+- Each text write, edit and nested result is limited to 32 KiB. Read larger cloned text files in pages; Rise rejects edits and replacements of files over 32 KiB. Paths are limited to 512 characters including the `/workspace/` prefix. Request up to 32 `grep` matches per page. Large pages can return fewer results. Use the returned offsets to continue. If one entry exceeds the limit, reduce the search context or shorten the line. A call accepts up to 64 KiB of JSON arguments. The saved JSON store is limited to 64 KiB per workspace.
+- A background clone has 30 seconds, separate from the script deadline. The two Git responses can total 4 MiB, including at most 512 KiB for refs. A pack can have 1,024 objects, 1 MiB per object and 8 MiB of expanded data, counting delta instructions and results. Depth 1 still downloads the entire latest tree.
+- Checkout allows 1,024 tree entries, 512 files, 1 MiB per file and 8 MiB of file content. Each managed repository can retain up to 512 working files and 16 MiB including Git metadata. All repositories across the chat's provider accounts share a 64 MiB limit. These are logical file sizes, not SQLite storage or billing limits. There is no chat command to reclaim this space.
+- Git status returns up to 32 paths per page. A diff is limited to 64 KiB of combined input, 2,048 line breaks and 32 KiB of output. For large or binary changes, inspect status or choose a smaller text file.
 - Script output is text only. The script result, including store writes, is limited to 128 KiB. Rise limits text output to an estimated 2,048 tokens. Pi caps tool content at 16 KiB before it appends any diagnostics. Use smaller files or return a summary if output is cut.
 - You can save up to 8 MCP servers with up to 256 tools each. Each MCP connection has a 7-second timeout, at most 8 HTTP requests and 256 KiB per protocol message. A catalog must leave room for the tool call and any required session close. OAuth discovery has a separate 5-second budget for up to 5 requests. Registration, code exchange and refresh each allow one 5-second request. OAuth responses are limited to 128 KiB each. The scope list can contain up to 2,048 characters, plus `offline_access` and its separator. A generated authorization URL can contain up to 16 KiB. Before registration, Rise reserves up to 9 KiB of this limit for the encoded client ID. MCP calls count toward the same script deadline and nested limits, including time waiting for authentication. A catalog or result over 32 KiB fails instead of returning partial JSON.
 - Each test or call can use multiple requests. The service can charge the shared account. Tool rounds can add model requests. Both Workers share the account's quotas. Sandbox requests, time waiting for tools, SQLite operations and retained data can incur charges. These limits are not a spending cap. Check [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) for your plan.
@@ -269,7 +294,7 @@ curl -sS http://127.0.0.1:8787/telegram/RiseBot \
   -d '{"update_id":1,"message":{"message_id":1,"from":{"id":123,"is_bot":false},"chat":{"id":123,"type":"private"},"text":"/stats"}}'
 ```
 
-Change `update_id` and `message_id` for each new update. Use `npm test` for local AI conversations. The tests run the bundled QuickJS sandbox with simulated model and Telegram responses. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
+Change `update_id` and `message_id` for each new update. Use `npm test` for local AI conversations. The tests run the bundled QuickJS sandbox with simulated model and Telegram responses. Git tests use a local smart HTTP fixture with real pack data, not a live repository. Real Workers AI requests use your Cloudflare account's quota and may incur charges.
 
 ### Admin translations
 

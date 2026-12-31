@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
+import { clonePrompt, duringTransfer, traffic } from "./git.mjs"
 import { duringScript, holdSandbox, scriptPrompt } from "./workspace.mjs"
 
 const origin = "https://mcp.example.com"
@@ -566,6 +567,26 @@ export function registerMcpTests({
     assert.equal(remote.log.length, 0)
   })
 
+  test("Git: changing an MCP dependency invalidates the pending clone, not the next message", async () => {
+    const id = 8133
+    await setup("git-mcp", encryption)
+    await admin(id, "approve")
+    const [active] = (await change(save)).servers
+    const prompt = clonePrompt(1, `await ${list};`)
+    await duringTransfer(
+      () => send(id, 1, prompt),
+      () => change(toggle(active, false)),
+    )
+    assert.equal(
+      output(await run(id, 2, 'return JSON.parse(await tools.ls({path:"/workspace"})).count')),
+      0,
+    )
+    assert.equal(traffic.length, 1)
+    assert.ok(!deliveries.some((d) => d.chat_id === id && d.reply_parameters.message_id === 1))
+    await change(toggle(await server(), true))
+    assert.match(await run(id, 3, `return await ${call("after")}`), /Page for after/)
+  })
+
   test("MCP: a group and a private chat share tools but not SSE sessions, results or files", async () => {
     await setup("mcp-chats", encryption)
     remote.pages = [[lookup], [purge]]
@@ -594,6 +615,11 @@ export function registerMcpTests({
       assert.deepEqual(names, [
         "edit",
         "find",
+        "git_branch",
+        "git_clone",
+        "git_diff",
+        "git_log",
+        "git_status",
         "grep",
         "ls",
         "mcp_call",
