@@ -174,7 +174,8 @@ export function runMcp(
         .join("\n")
       if (text) return text
       if (result.structuredContent !== undefined) return JSON.stringify(result.structuredContent)
-      if (result.content.length) throw new Error("MCP result is not text")
+      if (result.content.some((block) => block.type !== "text"))
+        throw new Error("MCP result is not text")
       return ""
     },
     recover,

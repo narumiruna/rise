@@ -26,6 +26,21 @@ export class McpFailure extends Error {
   }
 }
 
+export class RejectedClient extends McpFailure {
+  constructor() {
+    super("authentication", 502)
+  }
+}
+
+function tokenFailure(error: unknown): never {
+  if (error instanceof OAuthError) {
+    if (error.code === "invalid_client" || error.code === "unauthorized_client")
+      throw new RejectedClient()
+    if (error.code === "invalid_grant") throw new McpFailure("authentication", 502)
+  }
+  throw error
+}
+
 export function check(ok: unknown, code: McpError = "conflict", status?: number): asserts ok {
   if (!ok) throw new McpFailure(code, status)
 }
@@ -309,7 +324,7 @@ export async function finishLogin(
     codeVerifier,
     code,
     fetch: boundedFetch(origins, current, metadata.token_endpoint),
-  })
+  }).catch(tokenFailure)
   return credentials(client, tokens)
 }
 
@@ -317,19 +332,10 @@ export async function refreshLogin(client: Credentials, origins: string[], curre
   const { metadata, refresh } = client
   validateIssuer(client, origins)
   check(refresh, "authentication", 502)
-  try {
-    const tokens = await refreshAuthorization(metadata.issuer, {
-      ...client,
-      refreshToken: refresh,
-      fetch: boundedFetch(origins, current, metadata.token_endpoint),
-    })
-    return credentials(client, tokens)
-  } catch (error) {
-    if (
-      error instanceof OAuthError &&
-      ["invalid_grant", "invalid_client", "unauthorized_client"].includes(error.code)
-    )
-      throw new McpFailure("authentication", 502)
-    throw error
-  }
+  const tokens = await refreshAuthorization(metadata.issuer, {
+    ...client,
+    refreshToken: refresh,
+    fetch: boundedFetch(origins, current, metadata.token_endpoint),
+  }).catch(tokenFailure)
+  return credentials(client, tokens)
 }

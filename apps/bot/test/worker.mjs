@@ -1090,14 +1090,11 @@ const mcpFixtures = {
   restart,
   assertSealed,
   encryption,
-}
-registerMcpTests({
-  ...mcpFixtures,
-  session,
   rejectDelivery: () => {
     rejectNextDelivery = true
   },
-})
+}
+registerMcpTests({ ...mcpFixtures, session })
 registerMcpOAuthTests({ ...mcpFixtures, sensitive })
 
 registerProviderTests({

@@ -10,6 +10,7 @@ import {
   McpFailure,
   type Pending,
   proposal,
+  RejectedClient,
   refreshLogin,
   validateIssuer,
 } from "./mcp-oauth"
@@ -27,6 +28,7 @@ type Flow = Server & {
   path: string
   cancel?: string
   publicRegistration?: string
+  reusedSlot?: string
   stateHash?: string
   draft?: string
 }
@@ -34,6 +36,7 @@ type Record = {
   sealed: Sealed
   version: string
   reconnect?: boolean
+  clientRejected?: boolean
   expires?: number
   renewable?: boolean
   requestedScope?: string
@@ -152,6 +155,7 @@ export class McpLogin {
       throw new McpFailure("authentication", 502)
     })
     const saved = prior && this.kv.get<Record>(prior.slot)
+    if (saved?.clientRejected) return proposal(info)
     const client =
       prior && saved
         ? await this.#open<Credentials>(server, prior, saved.sealed, "grant")
@@ -210,6 +214,7 @@ export class McpLogin {
         origin: admin.origin,
         stateHash,
         publicRegistration,
+        reusedSlot: plan.client && !input.clientId ? prior?.slot : undefined,
         path: new URL(pending.redirectUrl).pathname,
         expires: Date.now() + 600000,
       })
@@ -257,7 +262,13 @@ export class McpLogin {
       // A denied login can retry the public registration within the original
       // window. Always erase the verifier and any confidential client data.
       if (this.#flows.includes(flow)) {
-        if (flow.publicRegistration) this.kv.delete(flow.grant.slot)
+        if (error instanceof RejectedClient && flow.reusedSlot && current()) {
+          // A failed sign-in must not overwrite or disconnect the active grant.
+          const saved = this.kv.get<Record>(flow.reusedSlot)
+          if (saved) this.kv.put(flow.reusedSlot, { ...saved, clientRejected: true })
+        }
+        if (flow.publicRegistration && !(error instanceof RejectedClient))
+          this.kv.delete(flow.grant.slot)
         else this.clear(flow.id)
       }
       throw error
@@ -318,6 +329,7 @@ export class McpLogin {
             ...record,
             version: crypto.randomUUID(),
             reconnect: true,
+            clientRejected: error instanceof RejectedClient,
             // Keep only bounded OAuth scope tokens, never a challenge or credential.
             requestedScope:
               requestedScope &&

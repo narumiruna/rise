@@ -13,6 +13,7 @@ const operation = 'return await tools.mcp_call({server:"docs",name:"lookup",argu
 const token = (n) => `mock-mcp-access-${n}`
 const refresh = (n) => `mock-mcp-renew-${n}`
 const secret = "mock-mcp-client-secret"
+const warning = "MCP 需要重新授權，無法確認操作結果。請先檢查外部服務，勿直接重試。"
 let remote
 
 export async function mcpOAuthOutbound(request) {
@@ -62,7 +63,10 @@ export async function mcpOAuthOutbound(request) {
     assert.equal(origin, remote.issuer)
     assert.equal(body.get("resource"), endpoint)
     if (remote.client)
-      assert.equal(auth, `Basic ${Buffer.from(`manual:${secret}`).toString("base64")}`)
+      assert.equal(
+        auth,
+        `Basic ${Buffer.from(`manual:${remote.clientSecret ?? secret}`).toString("base64")}`,
+      )
     else assert.equal(body.get("client_id"), remote.authorizingClient)
     const renewing = body.get("grant_type") === "refresh_token"
     if (renewing) {
@@ -85,7 +89,8 @@ export async function mcpOAuthOutbound(request) {
         remote.challenge,
       )
       remote.exchanges++
-      if (remote.exchangeError) return Response.json({ error: "invalid_grant" }, { status: 400 })
+      if (remote.exchangeError)
+        return Response.json({ error: remote.exchangeError }, { status: 400 })
     }
     const serial = ++remote.serial
     return Response.json({
@@ -147,6 +152,7 @@ export function registerMcpOAuthTests({
   send,
   delivered,
   deliveries,
+  rejectDelivery,
   requests,
   restart,
   assertSealed,
@@ -349,7 +355,7 @@ export function registerMcpOAuthTests({
     await post("/oauth/finish", expired, 409)
     assert.equal(remote.exchanges, 1)
     const invalid = await begin()
-    remote.exchangeError = true
+    remote.exchangeError = "invalid_grant"
     await post("/oauth/finish", invalid, 502)
     await post("/oauth/finish", invalid, 409)
     assert.equal(remote.exchanges, 2)
@@ -466,6 +472,59 @@ export function registerMcpOAuthTests({
     assert.notEqual((await server()).revision, saved.revision)
   })
 
+  test("MCP OAuth: replace a rejected manual client without disconnecting the server", async () => {
+    const post = await setup("replace-client")
+    remote.manual = true
+    remote.client = true
+    const { revision } = await connect(post, undefined, {
+      clientId: "manual",
+      clientSecret: secret,
+    })
+    const input = { ...connection, revision }
+    const before = (await post("/discover", { ...input, login: true })).oauth
+    assert.equal(before.registration, "registered")
+    remote.expired = `Bearer ${token(1)}`
+    remote.refreshError = "invalid_client"
+    await post("/discover", input, 502)
+    await restart(state, env, "mcp-clock")
+    assert.ok((await server()).reconnect)
+    const after = (await post("/discover", { ...input, login: true })).oauth
+    assert.equal(after.registration, "manual")
+    await post("/oauth/start", { ...input, fingerprint: before.fingerprint }, 409)
+    assert.equal((await server()).revision, revision)
+    remote.clientSecret = "mock-mcp-new-secret"
+    const updated = await connect(post, revision, {
+      clientId: "manual",
+      clientSecret: remote.clientSecret,
+    })
+    assert.ok(updated.enabled && !updated.reconnect)
+    assert.notEqual(updated.revision, revision)
+    assert.equal(remote.registrations.length, 0)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+  })
+
+  test("MCP OAuth: a rejected registration is not reused after a failed exchange", async () => {
+    const post = await setup("exchange-client")
+    remote.exchangeError = "invalid_client"
+    await post("/oauth/finish", await start(post), 502)
+    remote.exchangeError = undefined
+    const saved = await connect(post)
+    assert.equal(remote.registrations.length, 2)
+    const response = await start(post, saved.revision)
+    remote.exchangeError = "unauthorized_client"
+    await post("/oauth/finish", response, 502)
+    assert.deepEqual(await server(), saved)
+    const proposal = await post("/discover", {
+      ...connection,
+      revision: saved.revision,
+      login: true,
+    })
+    assert.equal(proposal.oauth.registration, "dynamic")
+    remote.exchangeError = undefined
+    await connect(post, saved.revision)
+    assert.equal(remote.registrations.length, 3)
+  })
+
   test("MCP OAuth: an initial scope challenge returns an unshared draft for explicit step-up", async () => {
     const post = await setup("step-up")
     const other = await browser()
@@ -557,6 +616,66 @@ export function registerMcpOAuthTests({
     remote.rejectCall = undefined
     assert.match(await run(762, 725), /Found document/)
     assert.equal(remote.calls, 5)
+  })
+
+  for (const status of [401, 403]) {
+    test(`MCP OAuth: dispatched ${status} gives one safe Telegram warning without replay`, async () => {
+      const post = await setup(`warning-${status}`)
+      await connect(post)
+      const chat = status === 401 ? 767 : -768
+      const update = status === 401 ? 775 : 776
+      await admin(chat, "approve")
+      remote.rejectCall = status
+      if (status === 401) rejectDelivery()
+      const offset = requests.length
+      assert.equal(await run(chat, update), warning)
+      assert.ok((await server()).reconnect)
+      assert.equal(requests.length - offset, 1)
+      assert.equal(remote.calls, 1)
+      assert.equal(remote.renewals.length, 0)
+      assert.equal(
+        deliveries.filter((d) => d.chat_id === chat && d.reply_parameters.message_id === update)
+          .length,
+        1,
+      )
+    })
+  }
+
+  test("MCP OAuth: expiry during dispatch reports uncertainty but cannot override lost chat access", async () => {
+    const post = await setup("expiry-warning")
+    remote.omitRefresh = true
+    let saved
+    const chat = 769
+    await admin(chat, "approve")
+    for (const update of [777, 779]) {
+      await advance(-3601)
+      saved = await connect(post, saved?.revision)
+      const offset = requests.length
+      remote.holdCall = true
+      await duringScript(
+        () => send(chat, update, scriptPrompt(update, operation)),
+        async () => {
+          await advance(3601)
+          assert.ok((await server()).reconnect)
+          if (update === 779) {
+            await admin(chat, "pause")
+            await admin(chat, "resume")
+          }
+        },
+      )
+      remote.holdCall = false
+      await send(chat, update + 1, "after expiry")
+      assert.match((await delivered(chat, update + 1)).text, /after expiry/)
+      const replies = deliveries.filter(
+        (d) => d.chat_id === chat && d.reply_parameters.message_id === update,
+      )
+      assert.deepEqual(
+        replies.map((d) => d.text),
+        update === 777 ? [warning] : [],
+      )
+      assert.doesNotMatch(JSON.stringify(requests.slice(offset)), /Found document/)
+    }
+    assert.equal(remote.calls, 2)
   })
 
   test("MCP OAuth: an expired script cannot dispatch after waiting for a token", async () => {

@@ -87,6 +87,8 @@ export async function mcpOutbound(request) {
   const { query } = params.arguments
   const text = (value) => ({ type: "text", text: value })
   switch (query) {
+    case "empty-text":
+      return reply({ content: [text("")] })
     case "falsy":
       return reply({ content: [], structuredContent: remote.structured })
     case "structured":
@@ -448,6 +450,15 @@ export function registerMcpTests({
     const result = await run(chat, 687, `return await ${call("no room")}`)
     assert.match(result, /catalog.*limit/i)
     assert.doesNotMatch(result, /unknown/i)
+    assert.equal(calls().length, 1)
+  })
+
+  test("MCP: successful empty text is not an unknown outcome", async () => {
+    await setup("mcp-empty-text", origins)
+    await admin(chat, "approve")
+    await change(save)
+    const result = await run(chat, 679, `return {value:await ${call("empty-text")}}`)
+    assert.deepEqual(output(result), { value: "" })
     assert.equal(calls().length, 1)
   })
 

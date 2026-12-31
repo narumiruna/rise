@@ -321,32 +321,30 @@ export class McpServers {
     )
   }
 
-  #available(server: Stored) {
-    return (
-      server.enabled &&
-      this.#approved(server.endpoint) &&
-      (server.authMode === "none" ||
-        (this.#box.available &&
-          (server.authMode === "bearer"
-            ? !!server.secret
-            : !!server.grant && !this.#login.reconnect(server.grant))))
-    )
+  #status(server: Stored) {
+    if (!server.enabled || !this.#approved(server.endpoint)) return "stale"
+    if (server.authMode === "none") return "ready"
+    if (!this.#box.available) return "stale"
+    if (server.authMode === "bearer") return server.secret ? "ready" : "stale"
+    if (!server.grant) return "stale"
+    return this.#login.reconnect(server.grant) ? "reconnect" : "ready"
   }
 
   snapshot() {
     return this.#servers
-      .filter((s) => this.#available(s))
+      .filter((s) => this.#status(s) === "ready")
       .map(({ id, revision }) => ({ id, revision }))
   }
 
-  matches(job: Snapshot, id: string) {
+  status(job: Snapshot, id: string) {
     const server = this.#find(id)
-    return (
-      !!server &&
-      job.grant !== undefined &&
-      this.#available(server) &&
-      !!job.mcp?.some((s) => s.id === id && s.revision === server.revision)
+    if (
+      !server ||
+      job.grant === undefined ||
+      !job.mcp?.some((s) => s.id === id && s.revision === server.revision)
     )
+      return "stale"
+    return this.#status(server)
   }
 
   async authorize(id: string, allowed: () => boolean) {

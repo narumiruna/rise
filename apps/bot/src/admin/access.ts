@@ -83,12 +83,16 @@ export class ChatAccess extends DurableObject {
     return { ...this.#providers.snapshot(), grant: this.#grant(id), ...(mcp.length && { mcp }) }
   }
 
+  jobStatus(id: number, job: Snapshot, servers: string[]) {
+    if (!this.allowed(id, job.grant ?? 0) || !this.#providers.matches(job)) return "stale"
+    const states = servers.map((server) => this.#mcp.status(job, server))
+    // A changed or disabled server suppresses even a warning about another server.
+    if (states.includes("stale")) return "stale"
+    return states.includes("reconnect") ? "reconnect" : "ready"
+  }
+
   permitted(id: number, job: Snapshot, servers: string[] = []) {
-    return (
-      this.allowed(id, job.grant ?? 0) &&
-      this.#providers.matches(job) &&
-      servers.every((server) => this.#mcp.matches(job, server))
-    )
+    return this.jobStatus(id, job, servers) === "ready"
   }
 
   async authorizeMcp(id: number, job: Snapshot, server: string) {

@@ -111,20 +111,29 @@ export class ChatSession extends DurableObject {
       return (await access.permitted(target.chatId, input.model, [...used])) && current()
     }
     let answer: string | undefined
+    let stale = false
     if (await permitted()) {
       const agent = await this.#open()
-      let stale = false
       const guard = async (server?: string) => {
         if (!(await permitted(server))) stale = true
         return !stale
       }
       answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)
-      if (stale || (answer && !(await permitted()))) return
     }
-    // A failed provider login can invalidate its own credential. Only the
-    // generic error may still go to the original, continuously approved chat.
-    if (!answer && (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()))
+    if (answer || used.size) {
+      const status = await access.jobStatus(target.chatId, input.model, [...used])
+      if (!current() || status === "stale") return
+      // Losing OAuth blocks the agent, not a fixed warning to an unchanged chat.
+      // On a Telegram retry the persisted server IDs take this path without rerunning Pi.
+      if (status === "reconnect")
+        return deliver(
+          token,
+          target,
+          "MCP 需要重新授權，無法確認操作結果。請先檢查外部服務，勿直接重試。",
+        )
+    } else if (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()) {
       return
-    await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
+    }
+    if (!stale) await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
   }
 }
