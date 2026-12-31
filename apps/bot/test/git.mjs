@@ -222,7 +222,11 @@ export function registerGitTests({
   test("Git: disabling before reservation cannot deliver a stale model control message", async () => {
     const id = 8167
     await setup("workspace-gate", id)
-    const prompt = clonePrompt(1, '/* hold */ await tools.ls({path:"/workspace"});')
+    const prompt = scriptPrompt(
+      1,
+      `/* hold */ await tools.ls({path:"/workspace"}); return ${cloneCall()}`,
+      ` clone ${url} and inspect the README`,
+    )
     // The model already saw the queue instructions and chooses analysis despite the rejected call.
     analysisPrompt(prompt, 'return await tools.read({path:"demo/README.md"})')
     await duringScript(
