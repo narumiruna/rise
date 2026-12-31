@@ -199,7 +199,13 @@ export class McpLogin {
       const sealed = await this.box.seal(JSON.stringify(pending), binding(input, grant, "pending"))
       const stateHash = await digest(state)
       const publicRegistration =
-        !input.clientId && !pending.clientInformation.client_secret ? plan.registration : undefined
+        plan.registration && !input.clientId && !pending.clientInformation.client_secret
+          ? {
+              ...plan.registration,
+              scope: pending.scope,
+              registeredScope: pending.registeredScope ?? pending.scope,
+            }
+          : undefined
       // An expired draft is removed below. Keep the saved client it came
       // from, not the temporary slot that held its tokens.
       const originalSlot =

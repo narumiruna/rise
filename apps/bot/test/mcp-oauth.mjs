@@ -51,9 +51,12 @@ export async function mcpOAuthOutbound(request) {
     assert.equal(origin, remote.issuer)
     const body = await request.json()
     remote.registrations.push(body)
+    const scope = remote.registrationScope ?? body.scope
+    remote.registeredScopes.push(scope)
     if (remote.refuse) return new Response("private upstream", { status: 403 })
     return Response.json({
       ...body,
+      scope,
       redirect_uris: remote.wrongCallback ? [site] : body.redirect_uris,
       client_id: `generated-${remote.registrations.length}`,
     })
@@ -109,7 +112,7 @@ export async function mcpOAuthOutbound(request) {
     const extra = remote.fallback ? "" : `, resource_metadata="${remote.metadataHost ?? docs}/meta"`
     return new Response(null, {
       status: 401,
-      headers: { "WWW-Authenticate": `Bearer scope="read"${extra}` },
+      headers: { "WWW-Authenticate": `Bearer scope="${remote.challengeScope ?? "read"}"${extra}` },
     })
   }
   remote.authorized.push({ method, auth })
@@ -207,6 +210,7 @@ export function registerMcpOAuthTests({
       issuer,
       paths: [],
       registrations: [],
+      registeredScopes: [],
       renewals: [],
       exchanges: 0,
       serial: 0,
@@ -241,7 +245,7 @@ export function registerMcpOAuthTests({
     remote.granted = params.get("scope")
     if (!remote.client) {
       const index = Number(remote.authorizingClient.split("-")[1]) - 1
-      const registered = remote.registrations[index].scope.split(" ")
+      const registered = remote.registeredScopes[index].split(" ")
       for (const scope of remote.granted.split(" "))
         assert.ok(registered.includes(scope), "Client is not registered for the requested scope")
     }
@@ -517,9 +521,29 @@ export function registerMcpOAuthTests({
     remote.override = { authorization_endpoint: `${issuer}/other` }
     assert.equal((await post("/discover", { ...input, login: true })).oauth.registration, "dynamic")
     remote.override = undefined
-    await connect(post, revision)
+    const replacement = await connect(post, revision)
     assert.equal(remote.authorizingClient, "generated-2")
     assert.equal(remote.registrations.length, 2)
+    await restart(state, env, "mcp-clock")
+    remote.challengeScope = "read write"
+    await connect(post, replacement.revision)
+    assert.equal(remote.authorizingClient, "generated-2")
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: a retried registration remembers the issuer's coverage without expanding consent", async () => {
+    const post = await setup("client-coverage")
+    remote.registrationScope = "read write"
+    const pending = await start(post)
+    await post("/oauth/finish", { ...pending, code: undefined, error: "access_denied" }, 409)
+    const saved = await connect(post)
+    assert.equal(remote.granted, "read")
+    remote.challengeScope = "read write"
+    remote.expectedScope = "read write"
+    await connect(post, saved.revision)
+    assert.equal(remote.authorizingClient, "generated-1")
+    assert.equal(remote.registrations.length, 1)
     assert.equal(remote.calls, 0)
   })
 

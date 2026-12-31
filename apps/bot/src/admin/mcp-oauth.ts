@@ -203,7 +203,12 @@ function covers(registered: string, requested: string) {
   return requested.split(" ").every((s) => !s || allowed.has(s))
 }
 
-export type PublicRegistration = { key: string; scope: string; expires: number }
+export type PublicRegistration = {
+  key: string
+  scope: string
+  registeredScope: string
+  expires: number
+}
 
 export async function proposal(
   info: Issuer,
@@ -240,18 +245,23 @@ export async function proposal(
     }
     // No registration metadata for a manual or legacy client: only assume
     // scopes from its last consent. Offer replacement before expanding them.
-    registeredScope = prior.registeredScope ?? prior.scope
-    if (status?.clientRejected || !covers(registeredScope, info.scope)) client = undefined
+    const coverage = prior.registeredScope ?? prior.scope
+    if (status?.clientRejected || !covers(coverage, info.scope)) client = undefined
+    else registeredScope = coverage
   }
   // Match the final scope proposal, including a step-up requested by a tool.
   // Retry a public DCR registration only within its original consent window.
-  let registration: PublicRegistration | undefined
-  if (retry && (client ? client.client_id === retry.clientId : retry.scope === info.scope)) {
+  let registration: Pick<PublicRegistration, "key" | "expires"> | undefined
+  if (
+    retry &&
+    (!client || client.client_id === retry.clientId) &&
+    covers(retry.registeredScope ?? retry.scope, info.scope)
+  ) {
     client ??= { client_id: retry.clientId }
-    registeredScope ??= info.scope
-    registration = { key: retry.key, scope: info.scope, expires: retry.expires }
+    registeredScope = retry.registeredScope ?? retry.scope
+    registration = { key: retry.key, expires: retry.expires }
   } else if (!client && key) {
-    registration = { key, scope: info.scope, expires: Date.now() + 600000 }
+    registration = { key, expires: Date.now() + 600000 }
   }
   const oauth: McpOAuthInfo = {
     oauthOrigins: info.oauthOrigins,
