@@ -20,6 +20,7 @@ export type ModelEnv = Env & {
 
 export type Snapshot = AgentModel & {
   grant?: number
+  gitRevision?: number
   mcp?: { id: string; revision: string }[]
   thinkingLevel?: ModelThinkingLevel
   revision?: number
@@ -154,6 +155,7 @@ export function agentModels(env: ModelEnv) {
     snapshot: Snapshot,
     isCurrent: () => boolean,
     permitted: () => Promise<boolean>,
+    gitActive?: () => boolean,
   ) {
     models.clearProviders()
     const { provider: id, modelId, endpoint } = snapshot
@@ -163,7 +165,11 @@ export function agentModels(env: ModelEnv) {
         resolve: async () => {
           // /reset removes the queued job without changing provider access.
           if (!isCurrent()) throw new Error("Chat job cancelled")
-          const auth = await env.ACCESS.getByName("admin").authorize(chatId, snapshot)
+          const auth = await env.ACCESS.getByName("admin").authorize(
+            chatId,
+            snapshot,
+            gitActive?.(),
+          )
           if (!auth || !isCurrent() || (snapshot.mcp && !(await permitted())))
             throw new Error("Provider access unavailable")
           return { auth }

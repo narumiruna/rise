@@ -1,9 +1,11 @@
 import { DurableObject } from "cloudflare:workers"
 import { deliver, type Target } from "../telegram/delivery"
-import { GitJobs } from "./git-jobs"
+import { GitJobs, gitCancelled } from "./git-jobs"
 import type { Snapshot } from "./models"
 import { destinationOf, openAgent } from "./pi"
 import { Repositories } from "./repositories"
+
+const uncertain = "無法確認操作結果。請先檢查外部服務，勿直接重試。"
 
 type State = { count: number; recent: number[] }
 type Input = { updateId: number; target: Target; text: string; model: Snapshot; git?: true }
@@ -62,7 +64,13 @@ export class ChatSession extends DurableObject {
       state.count++
       storage.sql.exec(
         "INSERT INTO telegram_inbox (payload) VALUES (?)",
-        JSON.stringify({ ...input, git: true }),
+        JSON.stringify({
+          ...input,
+          git:
+            input.model.gitRevision !== undefined && input.model.grant !== undefined
+              ? true
+              : undefined,
+        }),
       )
     }
     state.recent = [...state.recent.slice(-127), input.updateId]
@@ -127,36 +135,73 @@ export class ChatSession extends DurableObject {
       }
       return (await access.permitted(target.chatId, input.model, [...used])) && current()
     }
+    const dispatched = () => this.ctx.storage.kv.get<number>("mcp-dispatched") === updateId
+    const mcpWarning = () => (dispatched() ? `\nMCP ${uncertain}` : "")
     let answer: string | undefined
     let stale = false
+    const gitAllowed = async () => {
+      if (stale || !current() || input.git !== true) return false
+      const status = await access.jobStatus(target.chatId, input.model, [...used], true)
+      // Only the switch can revoke Git without invalidating the rest of the turn.
+      if (status === "git-disabled") return false
+      if (status !== "ready") stale = true
+      return !stale && current()
+    }
     if (await permitted()) {
       const guard = async (server?: string) => {
+        if (stale) return false
         if (!(await permitted(server))) stale = true
         return !stale
       }
-      const ask = async (analysis?: string) =>
-        (await this.#open()).answer(
+      const ask = async (analysis?: string) => {
+        const agent = await this.#open()
+        const git = (await gitAllowed())
+          ? this.#git.scope(id, text, current, gitAllowed, analysis)
+          : undefined
+        // A cancelled analysis must not become a normal, writable turn.
+        if (analysis && !git) return
+        return agent.answer(
           target.chatId,
           updateId,
           text,
           input.model,
-          guard,
-          current,
+          analysis ? gitAllowed : guard,
+          () => !stale && current(),
           async (server, ...args) => {
             if (!current() || !used.has(server)) return
             return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
           },
-          input.git ? this.#git.scope(id, text, current, analysis) : undefined,
+          git,
         )
+      }
       const task = this.#git.get()
-      if (task?.id === id && input.git && task.phase !== "deciding") {
-        answer = await this.#git.resume(task, destinationOf(input.model), current, guard, ask)
+      if (task?.id === id && task.phase !== "deciding") {
+        answer = await this.#git.resume(
+          task,
+          destinationOf(input.model),
+          current,
+          gitAllowed,
+          ask,
+          mcpWarning(),
+        )
+        // A terminal Git reply can supersede an interrupted Pi submission.
+        // Settle only this turn, even when retrying after the reply was saved.
+        if (answer && current() && this.ctx.storage.kv.get("agent-submission") === updateId)
+          await (await this.#open()).abandon(updateId)
       } else {
         answer =
           task?.phase === "deciding"
             ? await (await this.#open()).completedAnswer(updateId)
             : await ask()
-        if (current() && this.#git.finishTurn(id, answer)) return "queued"
+        if (!stale && current() && this.#git.finishTurn(id, answer)) return "queued"
+        // A model that saw Git before the switch changed can still emit a
+        // queue decision even though the host denied the reservation.
+        if (
+          input.git &&
+          (answer === "GIT_QUEUED" || answer === "GIT_ANALYZE") &&
+          !(await gitAllowed())
+        )
+          answer = gitCancelled + mcpWarning()
       }
     }
     if (answer || used.size || this.#git.get()?.id === id) {
@@ -164,24 +209,12 @@ export class ChatSession extends DurableObject {
       if (!current() || status === "stale") return
       // Losing OAuth blocks the agent, not a fixed warning to an unchanged chat.
       // On a Telegram retry the persisted server IDs take this path without rerunning Pi.
-      if (status === "reconnect")
-        return deliver(
-          token,
-          target,
-          "MCP 需要重新授權，無法確認操作結果。請先檢查外部服務，勿直接重試。",
-        )
+      if (status === "reconnect") return deliver(token, target, `MCP 需要重新授權，${uncertain}`)
     } else if (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()) {
       return
     }
     if (stale) return
     if (answer?.trim()) return deliver(token, target, answer)
-    const dispatched = this.ctx.storage.kv.get<number>("mcp-dispatched") === updateId
-    return deliver(
-      token,
-      target,
-      dispatched
-        ? "無法確認操作結果。請先檢查外部服務，勿直接重試。"
-        : "目前無法取得回覆，請稍後再試。",
-    )
+    return deliver(token, target, dispatched() ? uncertain : "目前無法取得回覆，請稍後再試。")
   }
 }

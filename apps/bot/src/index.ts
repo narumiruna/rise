@@ -17,7 +17,7 @@ export default {
     if (
       /^\/api\/auth\/(?:status|token|logout|prompt|remove|options|verify)$/.test(path) ||
       path === "/api/chats" ||
-      /^\/api\/agent(?:\/(?:codex|login|mcp(?:\/discover|\/oauth\/(?:start|finish|disconnect|cancel))?|providers(?:\/(?:check|discover))?))?$/.test(
+      /^\/api\/agent(?:\/(?:codex|git|login|mcp(?:\/discover|\/oauth\/(?:start|finish|disconnect|cancel))?|providers(?:\/(?:check|discover))?))?$/.test(
         path,
       )
     )

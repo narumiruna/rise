@@ -16,6 +16,7 @@ import {
   shouldRefresh,
 } from "./auth"
 import { ChatAccess } from "./chat-access"
+import { GitSettingsPage } from "./git-settings"
 import { LocaleProvider, type MessageId, type Notice, useMessage } from "./i18n"
 import { McpServers } from "./mcp-servers"
 import { SideNavigation, securityPage, usePage } from "./navigation"
@@ -160,6 +161,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
 
   const active = page.id === "Model Providers"
   const mcp = page.id === "MCP Servers"
+  const git = page.id === "Git Settings"
   const statusText = typeof status === "object" ? t(status.id, status.values) : status && t(status)
   const notice = (
     <div className={active ? "agent-notice" : "admin-notice"}>
@@ -181,7 +183,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
         busy={busy}
         onSignOut={() => updateAccess(() => auth("logout", {}))}
       />
-      <main aria-busy={busy} className={active || mcp ? "settings-page" : undefined}>
+      <main aria-busy={busy} className={active || mcp || git ? "settings-page" : undefined}>
         {!mcp && (
           <Heading as="h1" id="page-heading" tabIndex={-1}>
             {t(page.titleId)}
@@ -189,6 +191,7 @@ function Admin({ initial, onExit }: { initial: Dashboard; onExit(next: SignedOut
         )}
         {!active && notice}
         {mcp && <McpServers busy={busy} onExpired={onExpired} />}
+        {git && <GitSettingsPage busy={busy} onExpired={onExpired} />}
         {page === securityPage && (
           <SecuritySettings access={access} busy={busy} onUpdate={updateAccess} />
         )}

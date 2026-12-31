@@ -754,7 +754,7 @@ test("Codex keeps the grant through an outage, handles invalid grants and ignore
 
 async function providerApi(path, body, status = 200, token = "test-admin") {
   const response = await worker.dispatchFetch(`https://rise.test/api/agent/${path}`, {
-    method: body ? "POST" : "GET",
+    method: body ? (path === "git" ? "PUT" : "POST") : "GET",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: body && JSON.stringify(body),
   })
@@ -1064,6 +1064,11 @@ test("disconnect before reading a legacy grant is durable; a stale model is not 
 const session = async (id) =>
   (await worker.getDurableObjectNamespace("CHATS")).getByName(String(id))
 
+async function setGit(enabled) {
+  const { revision } = await providerApi("git")
+  return providerApi("git", { enabled, revision })
+}
+
 const workspaceFixtures = {
   restart,
   admin,
@@ -1081,7 +1086,7 @@ const workspaceFixtures = {
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
 }
 registerWorkspaceTests(workspaceFixtures)
-registerGitTests(workspaceFixtures)
+registerGitTests({ ...workspaceFixtures, setGit })
 
 const mcpFixtures = {
   access: async () => (await worker.getDurableObjectNamespace("ACCESS")).getByName("admin"),
@@ -1099,7 +1104,7 @@ const mcpFixtures = {
     rejectNextDelivery = true
   },
 }
-registerMcpTests({ ...mcpFixtures, session })
+registerMcpTests({ ...mcpFixtures, session, setGit })
 registerMcpOAuthTests({ ...mcpFixtures, sensitive })
 
 registerProviderTests({

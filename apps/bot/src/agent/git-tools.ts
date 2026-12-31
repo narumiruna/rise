@@ -7,6 +7,8 @@ import { directoryFor, pageBytes, type Repositories, workspacePath } from "./rep
 export type GitScope = {
   text: string
   analysis?: string
+  permitted(): Promise<boolean>
+  active(): boolean
   inspected(): boolean
   recordInspection(): void
   reserve(request: CloneRequest, taskId: number, callId: string): void
@@ -148,7 +150,11 @@ export function gitTools(
         const input = args as Input
         const directory = directoryFor(job.destination)
         try {
-          check(live() && (await job.permitted()) && live())
+          if (!live() || !(await job.git.permitted()) || !live())
+            return {
+              isError: true,
+              output: [{ type: "text", text: "Git unavailable for this request." }],
+            }
           let text: string
           if (name === "git_clone") {
             check(!job.git.analysis)
@@ -159,7 +165,7 @@ export function gitTools(
           } else {
             check(!job.git.analysis || input.dir === job.git.analysis)
             text = await query(repos, directory, name, input)
-            check(live() && (await job.permitted()) && live())
+            check(live() && (await job.git.permitted()) && live())
             if (job.git.analysis) job.git.recordInspection()
           }
           return { output: [{ type: "text", text }] }

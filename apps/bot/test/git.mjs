@@ -68,6 +68,27 @@ function output(text) {
   return JSON.parse(match[1])
 }
 
+const gitNames = ["git_branch", "git_clone", "git_diff", "git_log", "git_status"]
+const discover = `const names=${JSON.stringify(gitNames)}, docs=await api(...names)
+  return [ALL_TOOLS.map(t=>t.name).sort(), names.filter(n=>docs.includes("tools."+n+"("))]`
+const denyGit = `${requireDenied}
+  for (const name of ${JSON.stringify(gitNames)})
+    await denied(name,name==="git_clone"?{url:"${url}",dir:"/workspace/other"}:{dir:"/workspace/demo"})`
+
+function discovered(text, enabled) {
+  const git = enabled ? gitNames : []
+  assert.deepEqual(output(text), [
+    ["edit", "find", "grep", "ls", "read", "write", ...git].sort(),
+    git,
+  ])
+}
+
+function cancelled(text) {
+  assert.match(text, /Git 設定已變更/)
+  assert.match(text, /取消/)
+  assert.doesNotMatch(text, /容量|GIT_QUEUED|GIT_ANALYZE|queued/)
+}
+
 export function registerGitTests({
   restart,
   admin,
@@ -81,9 +102,10 @@ export function registerGitTests({
   rejectDelivery,
   session,
   access,
+  setGit,
 }) {
-  async function setup(state, id) {
-    await restart(state)
+  async function setup(state, id, shim) {
+    await restart(state, undefined, shim)
     serve()
     await admin(id, "approve")
   }
@@ -111,6 +133,395 @@ export function registerGitTests({
     const check = 'return JSON.parse(await tools.ls({path:"/workspace"})).count'
     assert.equal(output(await run(id, update, check)), 0)
   }
+
+  test("Git: one switch updates discovery in a group and a private chat without resetting history", async () => {
+    const chats = [-8150, 8151]
+    await setup("git-settings", chats[0])
+    await admin(chats[1], "approve")
+    for (const [i, enabled] of [true, false, true].entries()) {
+      if (i) await setGit(enabled)
+      for (const id of chats) {
+        const model = await (await access()).modelForChat(id)
+        assert.equal(model.gitRevision, enabled ? i : undefined)
+        const offset = requests.length
+        discovered(await run(id, i + 1, discover), enabled)
+        const { messages, tools } = requests[offset]
+        assert.equal(messages.filter((m) => m.role === "user").length, i + 1)
+        const instructions = messages.find((m) => m.role === "system").content
+        if (enabled) assert.match(instructions, /git_clone/)
+        else assert.doesNotMatch(instructions + tools[0].function.description, /git/i)
+      }
+    }
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: disabling denies all five calls but preserves files, edits, store, metadata protection and quota", async () => {
+    const id = 8152
+    const state = "git-disabled-files"
+    await setup(state, id, "workspace-seed")
+    await send(id, 1, clonePrompt(1, 'store("note","kept");'))
+    cloned((await delivered(id, 1)).text)
+    serve()
+    await setGit(false)
+    const chat = await session(id)
+    const [repo] = (await chat.gitState()).repos
+    const max = 64 * 1024 * 1024
+    await chat.setGitUsage(max - repo.bytes - 1)
+    const result = await run(
+      id,
+      2,
+      `${denyGit}
+       const dir="/workspace/demo", path=dir+"/README.md"
+       await denied("read",{path:dir+"/.git/HEAD"})
+       await denied("write",{path:dir+"/.git/config",content:"bad"})
+       await tools.edit({path,edits:[{oldText:"Original",newText:"Modified"}]})
+       await tools.write({path:"demo/new",content:"x"})
+       await denied("write",{path:"demo/extra",content:"x"})
+       return [load("note"),await tools.read({path}),
+         JSON.parse(await tools.grep({query:"Modified"})).count,
+         JSON.parse(await tools.find({path:dir,pattern:".git/**"})).count]`,
+      ` clone ${url}`,
+    )
+    assert.deepEqual(output(result), ["kept", "Modified line", 1, 0])
+    assert.equal(
+      (await chat.gitState()).repos.reduce((n, r) => n + r.bytes, 0),
+      max,
+    )
+    await restart(state)
+    await admin(-8153, "approve")
+    await empty(-8153, 1)
+    await setGit(true)
+    const diff = await run(id, 3, 'return await tools.git_diff({dir:"/workspace/demo"})')
+    assert.match(diff, /-\s*Original line/)
+    assert.match(diff, /\+\s*Modified line/)
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: restoring a removed model cannot revive a script denied during a Git query", async () => {
+    const id = 8168
+    await setup("workspace-gate", id)
+    cloned(await clone(id, 1))
+    const prompt = scriptPrompt(
+      2,
+      `/* hold */ /* hold second */ await tools.ls({path:"/workspace"})
+       await tools.git_branch({dir:"/workspace/demo"}).catch(()=>null)
+       await tools.write({path:"demo/README.md",content:"stale"})
+       return ${cloneCall({ url, dir: "/workspace/stale" })}`,
+      ` copy ${url} again`,
+    )
+    async function select(current) {
+      const result = await modelSettings({ current, allowed: [current], thinkingLevel: "off" })
+      assert.equal(result.status, 200)
+    }
+    await duringScript(
+      () => send(id, 2, prompt),
+      () => select(glm),
+      () => select(gemma),
+    )
+    assert.match(
+      await run(id, 3, 'return await tools.read({path:"demo/README.md"})'),
+      /Original line/,
+    )
+    assert.equal(replies(id, 2).length, 0)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: a running script loses Git even if the switch is back on before its next call", async () => {
+    const id = 8154
+    await setup("workspace-gate", id)
+    cloned(await clone(id, 1))
+    const prompt = scriptPrompt(
+      2,
+      `/* hold */ await tools.ls({path:"demo"})
+       ${denyGit}
+       return await tools.read({path:"demo/src/main.txt"})`,
+      ` clone ${url}`,
+    )
+    await duringScript(
+      () => send(id, 2, prompt),
+      async () => {
+        await setGit(false)
+        await setGit(true)
+      },
+    )
+    assert.match((await delivered(id, 2)).text, /Bluebird entry/)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: disabling before reservation cannot deliver a stale model control message", async () => {
+    const id = 8167
+    await setup("workspace-gate", id)
+    const prompt = scriptPrompt(
+      1,
+      `/* hold */ await tools.ls({path:"/workspace"}); return ${cloneCall()}`,
+      ` clone ${url} and inspect the README`,
+    )
+    // The model already saw the queue instructions and chooses analysis despite the rejected call.
+    analysisPrompt(prompt, 'return await tools.read({path:"demo/README.md"})')
+    await duringScript(
+      () => send(id, 1, prompt),
+      () => setGit(false),
+    )
+    cancelled((await delivered(id, 1)).text)
+    await setGit(true)
+    await empty(id, 2)
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: an off/on cycle during GET cancels the clone and leaves queued messages without Git", async () => {
+    const id = 8155
+    await setup("git-settings-inbox", id, "workspace-seed")
+    await duringTransfer(
+      () => send(id, 1, clonePrompt(1)),
+      async () => {
+        await send(id, 2, scriptPrompt(2, discover))
+        await setGit(false)
+        await send(id, 3, scriptPrompt(3, discover))
+        assert.deepEqual(await (await session(id)).queuedGit(), [
+          [true, 0],
+          [true, 0],
+          [false, null],
+        ])
+        await setGit(true)
+      },
+    )
+    discovered(await run(id, 4, discover), true)
+    cancelled((await delivered(id, 1)).text)
+    for (const n of [2, 3]) discovered((await delivered(id, n)).text, false)
+    assert.deepEqual(traffic, [refs])
+    await empty(id, 5)
+  })
+
+  test("Git: disabling during transfer releases staging and quota; only the current grant gets a cancellation", async () => {
+    const id = 8156
+    await setup("git-settings-transfer", id, "workspace-seed")
+    const chat = await session(id)
+    await chat.setGitUsage(123)
+    const before = JSON.stringify(await chat.gitState())
+    const cases = [
+      ["GET"],
+      ["POST"],
+      ["POST", "reenable"],
+      ["GET", "reset"],
+      ["GET", "pause"],
+      ["POST", "revoke"],
+    ]
+    for (const [i, [method, action]] of cases.entries()) {
+      const n = i * 3 + 1
+      await duringTransfer(
+        () => send(id, n, clonePrompt(n)),
+        async () => {
+          await setGit(false)
+          if (action === "reset") await send(id, n + 1, "/reset")
+          if (action === "pause" || action === "revoke") {
+            await admin(id, action)
+            await admin(id, action === "pause" ? "resume" : "approve")
+          }
+          if (action) await setGit(true)
+        },
+        method,
+      )
+      await empty(id, n + 2)
+      const notify = !action || action === "reenable"
+      assert.equal(replies(id, n).length, Number(notify), action)
+      if (notify) cancelled(replies(id, n)[0].text)
+      assert.deepEqual(traffic, method === "GET" ? [refs] : transfer)
+      assert.equal(JSON.stringify(await chat.gitState()), before)
+      if (!action) await setGit(true)
+    }
+    serve()
+    cloned(await clone(id, 20))
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: a change at confirmation cancels the reservation without replaying the script", async () => {
+    const id = 8157
+    await setup("git-settings-confirm", id, "workspace-seed")
+    await (await access()).holdGitConfirmation(id)
+    const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
+    const offset = requests.length
+    await duringScript(
+      () => send(id, 1, prompt),
+      async () => {
+        assert.equal((await (await session(id)).gitState()).phase, "reserved")
+        await setGit(false)
+      },
+    )
+    cancelled((await delivered(id, 1)).text)
+    assert.equal(requests.length, offset + 1)
+    assert.equal(output(await run(id, 2, 'return load("writes")')), 1)
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: revoking published analysis stops inference and retries only the cancellation", async () => {
+    const id = 8158
+    await setup("workspace-gate", id)
+    const prompt = scriptPrompt(1, `return ${cloneCall()}`, ` clone ${url} and inspect its entry`)
+    analysisPrompt(prompt, '/* hold */ return await tools.read({path:"demo/src/main.txt"})')
+    const offset = requests.length
+    let held
+    await duringScript(
+      () => send(id, 1, prompt),
+      async () => {
+        assert.deepEqual(prompts(offset), [prompt, `Git analysis: ${prompt}`])
+        held = requests.length
+        await setGit(false)
+        await setGit(true)
+        rejectDelivery()
+      },
+    )
+    const { text } = await delivered(id, 1)
+    cloned(text)
+    assert.match(text, /Git 設定已變更/)
+    assert.match(text, /分析/)
+    assert.doesNotMatch(text, /GIT_|Bluebird entry/)
+    assert.equal(requests.length, held)
+    assert.match(
+      await run(id, 2, 'return await tools.read({path:"demo/src/main.txt"})'),
+      /Bluebird entry/,
+    )
+    assert.equal(replies(id, 1).length, 1)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: cancelling interrupted analysis preserves the existing conversation on restart", async () => {
+    const id = 8169
+    await setup("workspace-gate", id, "workspace-seed")
+    const history = "Remember the green lantern"
+    await send(id, 1, history)
+    await delivered(id, 1)
+    const prompt = scriptPrompt(2, `return ${cloneCall()}`, ` inspect ${url} after publication`)
+    analysisPrompt(prompt, '/* hold */ return await tools.read({path:"demo/src/main.txt"})')
+    const start = requests.length
+    await duringScript(
+      () => send(id, 2, prompt),
+      async () => {
+        const chat = await session(id)
+        assert.equal((await chat.gitState()).phase, "published")
+        await setGit(false)
+        await assert.rejects(chat.interruptGit(), /Interrupted Git turn|reset|disconnected/i)
+      },
+    )
+    const reply = (await delivered(id, 2)).text
+    cloned(reply)
+    assert.match(reply, /Git 設定已變更.*分析/)
+    assert.equal(requests.length, start + 3)
+    await send(id, 3, "continue after restart")
+    assert.equal((await delivered(id, 3)).text, "Pi says continue after restart")
+    assert.ok(requests.at(-1).messages.some((m) => m.role === "user" && m.content === history))
+    await setGit(true)
+    assert.match(
+      await run(id, 4, 'return await tools.read({path:"demo/src/main.txt"})'),
+      /Bluebird entry/,
+    )
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: pre-settings messages require a grant and can use Git only at revision zero", async () => {
+    const state = "git-settings-legacy"
+    const legacy = 8160
+    const initial = 8161
+    const stale = 8162
+    await restart(state, {}, "workspace-seed")
+    serve()
+    const acl = await access()
+    await acl.seedApproval(legacy, false)
+    for (const id of [legacy, initial, stale]) {
+      if (id !== legacy) await admin(id, "approve")
+      const { gitRevision, ...model } = await acl.modelForChat(id)
+      assert.equal(gitRevision, 0)
+      if (id === legacy) delete model.grant
+      await (await session(id)).queueLegacy({
+        updateId: 1,
+        target: { chatId: id, messageId: 1 },
+        model,
+        git: true,
+        text: id === legacy ? "legacy text" : scriptPrompt(1, discover),
+      })
+    }
+    await restart(state)
+    const offset = requests.length
+    for (const id of [legacy, initial, stale]) {
+      if (id === stale) {
+        await setGit(false)
+        await setGit(true)
+      }
+      await send(id, 2, "continue")
+      assert.equal((await delivered(id, 2)).text, "Pi says continue")
+      const { text } = await delivered(id, 1)
+      if (id === legacy) {
+        assert.equal(text, "Pi says legacy text")
+        assert.ok(!requests[offset].tools?.length)
+      } else discovered(text, id === initial)
+    }
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: a restart cannot revive a decision, queued clone or partial download after re-enabling", async () => {
+    const state = "git-settings-recovery"
+    await restart(state, {}, "workspace-seed")
+    serve()
+    const jobs = [
+      [8163, "deciding"],
+      [8164, "queued"],
+      [8165, "downloading"],
+    ]
+    const text = clonePrompt(1)
+    for (const [id, phase] of jobs) {
+      await admin(id, "approve")
+      const model = await (await access()).modelForChat(id)
+      if (phase === "queued") delete model.gitRevision
+      await (await session(id)).seedGit(
+        { updateId: 1, target: { chatId: id, messageId: 1 }, model, text },
+        { url: `${url}.git`, dir: "/workspace/demo" },
+        phase,
+      )
+    }
+    await setGit(false)
+    await restart(state, {}, "workspace-seed")
+    await setGit(true)
+    for (const [id] of jobs) {
+      const offset = requests.length
+      await send(id, 1, text)
+      await send(id, 2, "continue")
+      assert.equal((await delivered(id, 2)).text, "Pi says continue")
+      cancelled((await delivered(id, 1)).text)
+      assert.equal(requests.length, offset + 1)
+      const { phase, staging, repos } = await (await session(id)).gitState()
+      assert.equal(phase, undefined)
+      assert.deepEqual(staging, [])
+      assert.deepEqual(repos, [])
+    }
+    assert.deepEqual(traffic, [])
+  })
+
+  test("Git: a saved reply survives disabling and restart without another clone or analysis", async () => {
+    const id = 8166
+    const state = "git-settings-reply"
+    await setup(state, id, "workspace-seed")
+    const chat = await session(id)
+    const prompt = scriptPrompt(1, `return ${cloneCall()}`, ` inspect ${url} before replying`)
+    analysisPrompt(prompt, 'return await tools.read({path:"demo/src/main.txt"})')
+    const offset = requests.length
+    rejectDelivery()
+    await send(id, 1, prompt)
+    for (let i = 0; i < 250 && (await chat.gitState()).phase !== "reply"; i++) await wait(20)
+    const { job } = JSON.parse(await chat.captureGit())
+    assert.equal(job.phase, "reply")
+    cloned(job.text)
+    assert.match(job.text, /Bluebird entry/)
+    await setGit(false)
+    await restart(state)
+    await send(id, 1, prompt)
+    await send(id, 2, "continue")
+    assert.equal((await delivered(id, 2)).text, "Pi says continue")
+    assert.deepEqual(
+      replies(id, 1).map((r) => r.text),
+      [job.text],
+    )
+    assert.deepEqual(prompts(offset), [prompt, `Git analysis: ${prompt}`, "continue"])
+    assert.deepEqual(traffic, transfer)
+  })
 
   test("Git: Telegram retry and duplicate updates deliver one clone with read-only analysis", async () => {
     const id = 8101
@@ -163,10 +574,7 @@ export function registerGitTests({
         assert.ok(Number.isInteger(job.taskId))
         assert.match(job.callId, /\/c1$/)
         assert.deepEqual(traffic, [])
-        await assert.rejects(
-          chat.stopBeforeConfirmation(),
-          /Interrupted before Git confirmation|reset|disconnected/i,
-        )
+        await assert.rejects(chat.interruptGit(), /Interrupted Git turn|reset|disconnected/i)
       },
     )
     const reply = (await delivered(id, 1)).text

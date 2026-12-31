@@ -20,6 +20,10 @@ export class ChatAccess extends Access {
     storage.kv.put("codex-credential", grant)
   }
 
+  corruptGitSettings() {
+    this.ctx.storage.kv.put("git-settings", { enabled: "false", revision: 0 })
+  }
+
   corruptAdminPolicy() {
     this.ctx.storage.kv.put("admin-auth", {})
   }
