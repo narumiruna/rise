@@ -124,6 +124,17 @@ function boundedFetch(origins: string[], current: () => boolean, post?: string):
   }
 }
 
+const offlineAccess = "offline_access"
+
+// Reserve one extra scope and its separator, regardless of token order.
+export function fitsScopeLimit(scope: string) {
+  const max = 2048
+  return (
+    scope.length <= max ||
+    (scope.length <= max + 1 + offlineAccess.length && covers(scope, offlineAccess))
+  )
+}
+
 export async function discoverIssuer(
   endpoint: string,
   origin: string,
@@ -176,10 +187,18 @@ export async function discoverIssuer(
       ].filter((value): value is string => !!value && value !== serverOrigin),
     ),
   ]
+  // Some issuers advertise offline_access even when the resource omits it.
+  // Request it up front without replacing the provider's default scopes.
+  const requested = scope ?? resourceInfo.scopes_supported?.join(" ") ?? ""
+  const addOfflineAccess =
+    requested.trim() &&
+    metadata.scopes_supported?.includes(offlineAccess) &&
+    (!metadata.grant_types_supported || metadata.grant_types_supported.includes("refresh_token")) &&
+    !covers(requested, offlineAccess)
   const info: Issuer = {
     oauthOrigins,
     resource,
-    scope: scope ?? resourceInfo.scopes_supported?.join(" ") ?? "",
+    scope: addOfflineAccess ? `${requested} ${offlineAccess}` : requested,
     redirectUrl: `${origin}/api/agent/mcp/oauth/callback/${issuerKey}`,
     metadata: {
       issuer,
@@ -194,7 +213,7 @@ export async function discoverIssuer(
     },
   }
   validateIssuer(info, origins)
-  check(info.scope.length <= 2048 && JSON.stringify(info).length <= 12288, "limit")
+  check(fitsScopeLimit(info.scope) && JSON.stringify(info).length <= 12288, "limit")
   return info
 }
 
@@ -240,7 +259,7 @@ export async function proposal(
         .flatMap((s) => s.split(" "))
         .filter(Boolean)
       const scope = [...new Set(scopes)].join(" ")
-      check(scope.length <= 2048, "limit")
+      check(fitsScopeLimit(scope), "limit")
       info = { ...info, scope }
     }
     // No registration metadata for a manual or legacy client: only assume
@@ -330,7 +349,7 @@ export async function beginLogin(
     registeredScope = result.scope ?? scope
     check(
       typeof registeredScope === "string" &&
-        registeredScope.length <= 2048 &&
+        fitsScopeLimit(registeredScope) &&
         covers(registeredScope, scope),
       "registration",
     )
@@ -357,11 +376,10 @@ function credentials(client: Client, tokens: OAuthTokens): Credentials {
     "authentication",
     502,
   )
+  check(!scope || fitsScopeLimit(scope), "authentication", 502)
   check(
-    !scope ||
-      (scope.length <= 2048 &&
-        (!client.scope || scope.split(" ").every((s) => client.scope.split(" ").includes(s)))),
-    "authentication",
+    !scope || !client.scope || scope.split(" ").every((s) => client.scope.split(" ").includes(s)),
+    "unexpectedScope",
     502,
   )
   return {

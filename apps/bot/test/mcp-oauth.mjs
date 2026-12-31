@@ -26,7 +26,7 @@ export async function mcpOAuthOutbound(request) {
       return Response.json({
         resource: remote.resource ?? endpoint,
         authorization_servers: [remote.issuer],
-        scopes_supported: ["read", "write"],
+        scopes_supported: remote.resourceScopes ?? ["read", "write"],
       })
     if (
       pathname ===
@@ -102,6 +102,7 @@ export async function mcpOAuthOutbound(request) {
     return Response.json({
       token_type: "Bearer",
       access_token: token(serial),
+      scope: remote.tokenScope,
       expires_in: remote.lifetime ?? 3600,
       refresh_token: remote.omitRefresh ? undefined : refresh(serial),
     })
@@ -244,6 +245,7 @@ export function registerMcpOAuthTests({
     const params = url.searchParams
     remote.authorizingClient = params.get("client_id")
     remote.granted = params.get("scope")
+    remote.prompt = params.get("prompt")
     if (!remote.client) {
       const index = Number(remote.authorizingClient.split("-")[1]) - 1
       const registered = remote.registeredScopes[index].split(" ")
@@ -295,6 +297,106 @@ export function registerMcpOAuthTests({
     assert.equal(remote.registrations.length, 1)
     assert.equal(remote.authorized.length, before)
     assert.deepEqual(await server(), saved)
+  })
+
+  test("MCP OAuth: review offline access before registration, exchange and renewal", async () => {
+    const post = await setup("offline-access")
+    remote.challengeScope = ""
+    remote.resourceScopes = ["firecrawl:global"]
+    remote.override = {
+      scopes_supported: ["firecrawl:global", "offline_access"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_methods_supported: ["none"],
+    }
+    remote.tokenScope = remote.expectedScope = "firecrawl:global offline_access"
+    const saved = await connect(post)
+    assert.equal(remote.prompt, "consent")
+    assert.equal(remote.registrations[0].scope, remote.expectedScope)
+    await advance(3601)
+    await post("/discover", { ...connection, revision: saved.revision })
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(2)}`)
+    assert.equal((await server()).reconnect, false)
+  })
+
+  test("MCP OAuth: offline access respects the challenge, issuer capabilities and consent fingerprint", async () => {
+    const post = await setup("offline-review")
+    const input = { ...connection, oauthOrigins: [issuer] }
+    const review = async () => (await post("/discover", input)).oauth
+    const initial = await review()
+    assert.equal(initial.scope, "read")
+    remote.override = { scopes_supported: ["read", "write", "offline_access", "openid"] }
+    await post("/oauth/start", { ...input, fingerprint: initial.fingerprint }, 409)
+    assert.equal(remote.registrations.length, 0)
+    assert.equal((await review()).scope, "read offline_access")
+    remote.challengeScope = "read offline_access"
+    assert.equal((await review()).scope, "read offline_access")
+    remote.challengeScope = ""
+    remote.resourceScopes = []
+    assert.equal((await review()).scope, "")
+    remote.challengeScope = "read"
+    remote.override.grant_types_supported = ["authorization_code"]
+    assert.equal((await review()).scope, "read")
+  })
+
+  test("MCP OAuth: reject unexpected scopes at exchange and refresh without sharing the token", async () => {
+    const post = await setup("unexpected-scope")
+    const saved = await connect(post)
+    const input = { ...connection, revision: saved.revision }
+    remote.tokenScope = "read write"
+    const callback = await start(post, saved.revision)
+    const before = remote.authorized.length
+    assert.deepEqual(await post("/oauth/finish", callback, 502), { error: "unexpectedScope" })
+    assert.deepEqual(await server(), saved)
+    await advance(3601)
+    remote.override = { scopes_supported: ["read", "offline_access"] }
+    remote.tokenScope = "read offline_access"
+    assert.deepEqual(await post("/discover", input, 502), { error: "unexpectedScope" })
+    assert.equal((await server()).reconnect, true)
+    assert.equal(remote.authorized.length, before)
+    remote.expectedScope = remote.tokenScope
+    const next = await connect(post, saved.revision)
+    assert.equal(next.reconnect, false)
+    assert.equal(remote.registrations.length, 2)
+  })
+
+  test("MCP OAuth: draft refresh reports unexpected scopes before offering reauthorization", async () => {
+    const post = await setup("draft-refresh-scope")
+    remote.lifetime = 30
+    const draft = await post("/oauth/finish", await start(post))
+    remote.tokenScope = "read write"
+    assert.deepEqual(await post("/discover", draft, 502), { error: "unexpectedScope" })
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    assert.equal(remote.authorized.length, 0)
+    const retry = await post("/discover", draft)
+    assert.deepEqual(retry.connection, { ...connection, ...draft })
+    assert.equal(retry.oauth.scope, "read")
+    assert.equal(await server(), undefined)
+    remote.lifetime = 3600
+    remote.tokenScope = "read"
+    assert.ok((await connect(post, undefined, draft)).enabled)
+    assert.equal(remote.registrations.length, 1)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+  })
+
+  test("MCP OAuth: reserve space for offline access without enlarging the API scope budget", async () => {
+    const post = await setup("offline-limit")
+    const scope = "a".repeat(2048)
+    remote.override = { scopes_supported: [scope, "offline_access"] }
+    remote.challengeScope = scope
+    remote.expectedScope = `${scope} offline_access`
+    remote.tokenScope = `offline_access ${scope}`
+    const saved = await connect(post)
+    assert.equal(remote.registrations[0].scope, remote.expectedScope)
+    await advance(3601)
+    const input = { ...connection, revision: saved.revision }
+    await post("/discover", input)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    remote.challengeScope = `${scope}b`
+    const review = { ...input, login: true }
+    assert.equal((await post("/discover", review, 409)).error, "limit")
+    remote.override = undefined
+    assert.equal((await post("/discover", review, 409)).error, "limit")
   })
 
   test("MCP OAuth: a long supported scope still permits a registered authorization URL", async () => {

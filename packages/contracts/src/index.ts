@@ -116,6 +116,7 @@ export type McpError =
   | "conflict"
   | "encryption"
   | "authentication"
+  | "unexpectedScope"
   | "registration"
   | "expired"
   | "timeout"

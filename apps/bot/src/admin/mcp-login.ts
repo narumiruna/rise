@@ -7,6 +7,7 @@ import {
   check,
   discoverIssuer,
   finishLogin,
+  fitsScopeLimit,
   McpFailure,
   type Pending,
   type PublicRegistration,
@@ -289,14 +290,14 @@ export class McpLogin {
     let requestedScope = record.requestedScope
     if (
       scope &&
-      scope.length <= 2048 &&
+      fitsScopeLimit(scope) &&
       /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(scope) &&
       !scope.includes(rejected)
     ) {
       const combined = new Set(requestedScope?.split(" "))
       for (const value of scope.split(" ")) combined.add(value)
       const merged = [...combined].join(" ")
-      if (merged.length <= 2048) requestedScope = merged
+      if (fitsScopeLimit(merged)) requestedScope = merged
     }
     this.kv.put(slot, { ...record, reconnect: true, requestedScope })
   }
@@ -349,7 +350,7 @@ export class McpLogin {
         const latest = this.kv.get<Record>(slot)
         if (
           error instanceof McpFailure &&
-          error.code === "authentication" &&
+          (error.code === "authentication" || error.code === "unexpectedScope") &&
           latest?.version === record.version
         ) {
           if (error instanceof RejectedClient)
