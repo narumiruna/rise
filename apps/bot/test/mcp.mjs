@@ -93,6 +93,10 @@ export async function mcpOutbound(request) {
       return reply({ content: [], structuredContent: remote.structured })
     case "structured":
       return reply({ content: [], structuredContent: { page: 7, tags: ["api", "docs"] } })
+    case "missing-text":
+      return reply({ content: [{ type: "text" }] })
+    case "numeric-text":
+      return reply({ content: [text(42)] })
     case "binary":
       return reply({ content: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }] })
     case "large":
@@ -158,9 +162,7 @@ export function registerMcpTests({
   session,
   access,
 }) {
-  const origins = { MCP_SERVER_ORIGINS: { type: "text", value: origin } }
-  const env = { ...origins, ...encryption }
-  async function setup(state, bindings = env, shim) {
+  async function setup(state, bindings = {}, shim) {
     await restart(state, bindings, shim)
     remote = { log: [], serial: 0, pages: [[lookup, purge]] }
   }
@@ -177,10 +179,8 @@ export function registerMcpTests({
     await duringScript(() => send(chat, update, scriptPrompt(update, code)), edit)
   }
 
-  test("MCP: only authenticated, valid admin requests can reach approved HTTPS origins", async () => {
-    await setup("mcp-policy", {
-      MCP_SERVER_ORIGINS: { type: "text", value: `${origin},https://127.0.0.1,${origin}:8443` },
-    })
+  test("MCP: only authenticated, valid admin requests can reach public HTTPS endpoints", async () => {
+    await setup("mcp-policy")
     await api("mcp", undefined, 401, "test-webhook")
     await api("mcp", save, 401, "test-webhook")
     await api("mcp/discover", connection, 401, "test-webhook")
@@ -213,11 +213,7 @@ export function registerMcpTests({
       body: " ".repeat(128 * 1024) + JSON.stringify(connection),
     })
     assert.equal(oversized.status, 400)
-    assert.deepEqual(await api("mcp"), {
-      origins: [origin],
-      encryptionAvailable: false,
-      servers: [],
-    })
+    assert.deepEqual(await api("mcp"), { encryptionAvailable: false, servers: [] })
     await change(secured, 409)
     await discover({ ...bearer, token }, 409)
     for (const invalid of [
@@ -229,10 +225,15 @@ export function registerMcpTests({
       { authMode: "bearer", token: "invalid\nkey" },
       { token },
       { endpoint: "http://mcp.example.com/mcp" },
-      { endpoint: "https://other.example.com/mcp" },
       { endpoint: "https://127.0.0.1/mcp" },
+      { endpoint: "https://[::1]/mcp" },
+      { endpoint: "https://docs.internal/mcp" },
+      { endpoint: "https://docs.test/mcp" },
       { endpoint: "https://user@mcp.example.com/mcp" },
+      { endpoint: `${origin}:443/mcp` },
       { endpoint: `${origin}:8443/mcp` },
+      { endpoint: `${origin}/docs/../mcp` },
+      { endpoint: `${origin}/docs/%2e%2e/mcp` },
       { endpoint: `${origin}/mcp?query` },
       { endpoint: `${origin}/mcp#section` },
     ]) {
@@ -240,6 +241,9 @@ export function registerMcpTests({
       await discover({ ...connection, ...invalid }, 400)
     }
     assert.equal(remote.log.length, 0)
+    const draft = { ...connection, endpoint: `${origin}/mcp/` }
+    assert.deepEqual((await discover(draft)).connection, draft)
+    checkProbe(draft)
     await discover({ ...connection, endpoint: `${origin}/redirect` }, 502)
     assert.deepEqual(
       remote.log.map((r) => r.url),
@@ -249,7 +253,7 @@ export function registerMcpTests({
   })
 
   test("MCP: anonymous discovery follows JSON pages, reports hints and never saves or calls", async () => {
-    await setup("mcp-public", origins)
+    await setup("mcp-public")
     remote.pages = [
       [
         { ...lookup, title: "Metadata", annotations: { readOnlyHint: true } },
@@ -280,7 +284,7 @@ export function registerMcpTests({
   })
 
   test("MCP: save and re-enable verify the live catalog; testing a saved server only updates its summary", async () => {
-    await setup("mcp-summary")
+    await setup("mcp-summary", encryption)
     const draft = { ...bearer, token }
     const discovery = await discover(draft)
     assert.deepEqual(discovery.connection, bearer)
@@ -295,7 +299,6 @@ export function registerMcpTests({
     const { revision, lastTest } = settings.servers[0]
     assert.ok(revision && Number.isSafeInteger(lastTest.at) && lastTest.at > 1e12)
     assert.deepEqual(settings, {
-      origins: [origin],
       encryptionAvailable: true,
       servers: [
         {
@@ -337,14 +340,14 @@ export function registerMcpTests({
 
   test("MCP: sealed Bearer survives restart and key recovery, never follows an endpoint change", async () => {
     const state = "mcp-bearer"
-    await setup(state)
+    await setup(state, encryption)
     const [initial] = (await change({ ...secured, enabled: false })).servers
     checkProbe(secured)
     const kept = await change({ ...save, ...bearer, revision: initial.revision })
     checkProbe(secured)
     const { revision } = kept.servers[0]
     assert.notEqual(revision, initial.revision)
-    await restart(state, env)
+    await restart(state, encryption)
     await assertSealed(state, connection.endpoint)
     assert.deepEqual(await api("mcp"), kept)
     await change(secured, 409)
@@ -352,14 +355,17 @@ export function registerMcpTests({
     await change({ ...save, revision }, 409)
     await discover({ ...bearer, revision: initial.revision }, 409)
     const moved = { ...bearer, endpoint: `${origin}/moved`, revision }
-    await change({ ...save, ...moved }, 409)
-    await discover(moved, 409)
-    await restart(state, { ...origins, ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } })
+    for (const endpoint of [moved.endpoint, "https://other.example.com/mcp"]) {
+      await change({ ...save, ...moved, endpoint }, 409)
+      await discover({ ...moved, endpoint }, 409)
+    }
+    assert.equal(remote.log.length, 0)
+    await restart(state, { ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } })
     await discover({ ...bearer, revision }, 409)
     await admin(chat, "approve")
     await run(chat, 601, `return await ${call("no fallback")}`)
     assert.equal(remote.log.length, 0)
-    await restart(state, env)
+    await restart(state, encryption)
     await discover({ ...bearer, revision })
     checkProbe(secured)
     const replacement = { ...moved, token: "mock-mcp-replacement" }
@@ -372,16 +378,16 @@ export function registerMcpTests({
     checkProbe(connection)
     assert.equal(cleared.hasToken, false)
     assert.equal(cleared.authMode, "none")
-    await restart(state, env)
+    await restart(state, encryption)
     await discover({ ...connection, revision: cleared.revision })
     checkProbe(connection)
     assert.deepEqual((await change(remove(cleared))).servers, [])
-    await restart(state, env)
+    await restart(state, encryption)
     assert.deepEqual((await api("mcp")).servers, [])
   })
 
   test("MCP: a late save cannot replace a newer revision, and only eight servers fit", async () => {
-    await setup("mcp-concurrent", origins)
+    await setup("mcp-concurrent")
     const [first] = (await change(save)).servers
     const edit = { ...save, revision: first.revision }
     remote.hold = "tools/list"
@@ -409,7 +415,7 @@ export function registerMcpTests({
   })
 
   test("MCP: rejects malformed catalogs, oversized messages and excessive round trips", async () => {
-    await setup("mcp-limits", origins)
+    await setup("mcp-limits")
     await discover({ ...connection, endpoint: `${origin}/offline` }, 502)
     for (const tools of [
       [{ name: "private upstream" }],
@@ -434,7 +440,7 @@ export function registerMcpTests({
   })
 
   test("MCP: reserve one request to dispatch after listing a paginated catalog", async () => {
-    await setup("mcp-pages", origins)
+    await setup("mcp-pages")
     await admin(chat, "approve")
     remote.pages = [
       [lookup],
@@ -454,7 +460,7 @@ export function registerMcpTests({
   })
 
   test("MCP: successful empty text is not an unknown outcome", async () => {
-    await setup("mcp-empty-text", origins)
+    await setup("mcp-empty-text")
     await admin(chat, "approve")
     await change(save)
     const result = await run(chat, 679, `return {value:await ${call("empty-text")}}`)
@@ -463,7 +469,7 @@ export function registerMcpTests({
   })
 
   test("MCP: retain falsy JSON values from stateless tools", async () => {
-    await setup("mcp-falsy", origins)
+    await setup("mcp-falsy")
     await admin(chat, "approve")
     await change({ ...save, endpoint: `${origin}/stateless` })
     for (const [i, value] of [false, 0, null, ""].entries()) {
@@ -474,7 +480,7 @@ export function registerMcpTests({
   })
 
   test("MCP: the last dispatch check cannot outlive its script deadline", async () => {
-    await setup("mcp-deadline", origins, "mcp-clock")
+    await setup("mcp-deadline", {}, "mcp-clock")
     await admin(chat, "approve")
     await change(save)
     const stub = await access()
@@ -492,7 +498,7 @@ export function registerMcpTests({
   })
 
   test("MCP: a stalled list times out without saving the server", { timeout: 15000 }, async () => {
-    await setup("mcp-timeout", origins)
+    await setup("mcp-timeout")
     await change({ ...save, endpoint: `${origin}/slow` }, 502)
     assert.deepEqual(methods(remote.log), probe)
     assert.equal(await server(), undefined)
@@ -500,7 +506,7 @@ export function registerMcpTests({
 
   test("MCP: public servers follow approval, pause and revoke without changing settings or old jobs", async () => {
     const state = "mcp-access"
-    await setup(state, origins)
+    await setup(state)
     await admin(chat, "approve")
     const previous = await (await access()).modelForChat(chat)
     const saved = await change(save)
@@ -534,21 +540,22 @@ export function registerMcpTests({
     assert.ok(remote.log.every((r) => r.auth === null))
     remote.log.length = 0
     const disabled = await change(toggle(saved.servers[0], false))
-    await restart(state, origins)
+    await restart(state, {})
     assert.deepEqual(await api("mcp"), disabled)
     assert.deepEqual(await (await admin()).json(), [{ id: chat, paused: false }])
     assert.deepEqual(output(await run(chat, 607, inspect)), [])
     assert.equal(remote.log.length, 0)
-    await change(toggle(disabled.servers[0], true))
+    const [active] = (await change(toggle(disabled.servers[0], true))).servers
     checkProbe(connection)
+    await change(remove(active))
     await restart(state, {})
-    assert.deepEqual((await api("mcp")).origins, [])
-    await run(chat, 608, inspect)
+    assert.deepEqual((await api("mcp")).servers, [])
+    assert.deepEqual(output(await run(chat, 608, inspect)), [])
     assert.equal(remote.log.length, 0)
   })
 
   test("MCP: a group and a private chat share tools but not SSE sessions, results or files", async () => {
-    await setup("mcp-chats")
+    await setup("mcp-chats", encryption)
     remote.pages = [[lookup], [purge]]
     const endpoint = `${origin}/stream`
     const [active] = (await change({ ...secured, endpoint })).servers
@@ -631,7 +638,7 @@ export function registerMcpTests({
   })
 
   test("MCP: Codemode validates server parameters and uses live schemas, not the test count", async () => {
-    await setup("mcp-tools", origins)
+    await setup("mcp-tools")
     await admin(chat, "approve")
     const settings = await change(save)
     checkProbe(connection)
@@ -657,14 +664,24 @@ export function registerMcpTests({
     assert.deepEqual(await api("mcp"), settings)
   })
 
-  test("MCP: no partial JSON, binary, oversized output, credentials or upstream errors reach the model", async () => {
-    await setup("mcp-output")
+  test("MCP: malformed text, binary, oversized output, credentials and upstream errors never reach the model", async () => {
+    await setup("mcp-output", encryption)
     await admin(chat, "approve")
     await change(secured)
     const offset = requests.length
-    const failures = ["binary", "large", "echo", "error", "failed", "401", "403"]
+    const failures = [
+      "binary",
+      "missing-text",
+      "numeric-text",
+      "large",
+      "echo",
+      "error",
+      "failed",
+      "401",
+      "403",
+    ]
     for (const [i, query] of failures.entries()) {
-      assert.match(await run(chat, 620 + i, `return await ${call(query)}`), /Script failed/)
+      assert.match(await run(chat, 618 + i, `return await ${call(query)}`), /Script failed/)
     }
     remote.pages = [catalog]
     assert.match(await run(chat, 627, `return await ${list}`), /Script failed.*32 KiB/s)
@@ -681,7 +698,7 @@ export function registerMcpTests({
   })
 
   test("MCP: reset, pause and revoke stop a request before the next HTTP step", async () => {
-    await setup("mcp-cancel", origins)
+    await setup("mcp-cancel")
     await admin(chat, "approve")
     const saved = await change(save)
     checkProbe(connection)
@@ -705,7 +722,7 @@ export function registerMcpTests({
   })
 
   test("MCP: disable/re-enable, token replacement and recreation invalidate only old authority", async () => {
-    await setup("mcp-revision")
+    await setup("mcp-revision", encryption)
     await admin(chat, "approve")
     let [current] = (await change(secured)).servers
     checkProbe(secured)
@@ -748,7 +765,7 @@ export function registerMcpTests({
   })
 
   test("MCP: withdrawing the queued model prevents a pending tool operation", async () => {
-    await setup("mcp-model")
+    await setup("mcp-model", encryption)
     await admin(chat, "approve")
     await change(secured)
     const policy = async (body) => {
@@ -774,7 +791,7 @@ export function registerMcpTests({
   })
 
   test("MCP: unrelated edits preserve active calls, queued text and workspace but grant no new server", async () => {
-    await setup("mcp-unrelated", origins)
+    await setup("mcp-unrelated")
     await admin(chat, "approve")
     const [docs] = (await change(save)).servers
     const other = { ...save, id: "other", endpoint: `${origin}/other` }
@@ -804,7 +821,7 @@ export function registerMcpTests({
   })
 
   test("MCP: stateless header mismatch and input requests cannot resend tools/call", async () => {
-    await setup("mcp-stateless", origins)
+    await setup("mcp-stateless")
     await admin(chat, "approve")
     await change({ ...save, endpoint: `${origin}/stateless` })
     // On -32020 Pi normally reloads the catalog and sends a new JSON-RPC request.
@@ -824,7 +841,7 @@ export function registerMcpTests({
 
   test("MCP: duplicate Telegram, delivery retry and lost responses never replay a side effect", async () => {
     const state = "mcp-retry"
-    await setup(state, env, "workspace-seed")
+    await setup(state, encryption, "workspace-seed")
     await admin(chat, "approve")
     await change(secured)
     const offset = requests.length
@@ -841,7 +858,7 @@ export function registerMcpTests({
     const queue = await session(chat)
     for (let i = 0; i < 100 && !(await queue.drained()); i++) await wait(10)
     assert.ok(await queue.drained())
-    await restart(state, env)
+    await restart(state, encryption)
     await assertSealed(state, connection.endpoint)
     await send(chat, 660, prompt)
     await send(chat, 661, lost)

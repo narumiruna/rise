@@ -1,44 +1,16 @@
 import type { Model } from "@earendil-works/pi-ai"
 import * as completions from "@earendil-works/pi-ai/api/openai-completions"
 import type { CustomProvider } from "@narumitw/rise-contracts"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
 import { readJson } from "../admin/json"
 
 export type Endpoint = CustomProvider & { version: string }
-
-export function approvedOrigins(value?: string) {
-  // Only the deployment operator can authorize an upstream. Never derive the
-  // allowlist from the admin request, model list or a redirect response.
-  return [
-    ...new Set(
-      (value ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter((origin) => {
-          if (!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(origin))
-            return false
-          if (/\.(?:localhost|local|internal|lan|home|arpa|onion|invalid|test)$/.test(origin))
-            return false
-          return URL.canParse(origin) && new URL(origin).origin === origin
-        }),
-    ),
-  ]
-}
-
-export function approvedEndpoint(endpoint: string, origins: string[]) {
-  if (typeof endpoint !== "string" || endpoint.length > 512 || !URL.canParse(endpoint)) return false
-  const url = new URL(endpoint)
-  return (
-    origins.includes(url.origin) &&
-    /^\/(?:[\w.-]+(?:\/[\w.-]+)*)?$/.test(url.pathname) &&
-    endpoint === url.origin + (url.pathname === "/" ? "" : url.pathname)
-  )
-}
 
 export function validModelId(id: unknown): id is string {
   return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,159}$/.test(id)
 }
 
-export function parseCustom(input: CustomProvider, origins: string[]): CustomProvider | undefined {
+export function parseCustom(input: CustomProvider): CustomProvider | undefined {
   if (
     !input ||
     typeof input.id !== "string" ||
@@ -46,7 +18,7 @@ export function parseCustom(input: CustomProvider, origins: string[]): CustomPro
     typeof input.name !== "string" ||
     !input.name.trim() ||
     input.name.length > 80 ||
-    !approvedEndpoint(input.endpoint, origins) ||
+    !validEndpoint(input.endpoint, "provider") ||
     !Array.isArray(input.modelIds) ||
     input.modelIds.length > 100 ||
     !input.modelIds.every(validModelId)

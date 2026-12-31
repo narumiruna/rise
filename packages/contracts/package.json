@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./endpoints": "./src/endpoints.ts",
     ".": {
       "types": "./src/index.ts"
     }

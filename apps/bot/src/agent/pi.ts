@@ -95,6 +95,10 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
         activate({
           destination,
           permitted,
+          markDispatched() {
+            if (!isCurrent()) throw new Error("Chat job cancelled")
+            storage.kv.put("mcp-dispatched", updateId)
+          },
           authorizeMcp: async (server) => {
             if (!snapshot.mcp?.some((s) => s.id === server) || !(await permitted(server))) return
             return env.ACCESS.getByName("admin").authorizeMcp(chatId, snapshot, server)

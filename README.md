@@ -33,8 +33,8 @@ flowchart TB
     Session -->|sendMessage| Delivery[Telegram Bot API]
     Session <-->|AI binding| AI[Workers AI]
     Session <-->|HTTPS| External[Pi providers]
-    Session <-->|HTTPS| Custom[Approved custom endpoints]
-    Access <-->|Test connection| MCP[Approved MCP servers]
+    Session <-->|HTTPS| Custom[Configured custom endpoints]
+    Access <-->|Test connection| MCP[Configured MCP servers]
     Session <-->|List and call tools| MCP
 ```
 
@@ -109,9 +109,9 @@ Use a model that supports tool calls. The model can call `codemode` to run JavaS
 
 **All approved, unpaused Telegram groups and private chats share the account on each enabled server.** Any group member who can address Rise can ask it to use that account, including to change or delete remote data. New tools also become available automatically. Use a separate service account with the least permissions needed. Keep the server disabled if this access is too broad.
 
-1. [Approve the service origins](#mcp-configuration). In the admin page, open **MCP Servers** → **Add server**. Enter a stable ID such as `docs` and the full HTTPS endpoint.
+1. In the admin page, open **MCP Servers** → **Add server**. Enter a stable ID such as `docs` and the [full HTTPS endpoint](#mcp-configuration), for example `https://docs.example.com/mcp`. No deployment change is needed.
 2. Select **Test connection**. Auto-detect tries an anonymous request first. For a static key, choose **Bearer token** and enter the token without the `Bearer ` prefix. To replace a token, enter a new one. A blank field keeps the saved token only for the same endpoint. To clear it, select **No authentication** and test again.
-3. For OAuth, review the issuer, requested scopes and redirect URL. Select **Connect with OAuth** and approve access on the provider's site. Return in the same browser within 10 minutes. Going back from the provider without completing login cancels the pending authorization. Rise lists tools automatically. Signing in or testing does not run a tool, change the active account or enable the server.
+3. For OAuth, verify each additional site before you select **Allow for OAuth**. If you do not recognize the site, select **Decline**. Review the issuer, requested scopes and redirect URL. Select **Connect with OAuth** and approve access on the provider's site. Return in the same browser within 10 minutes. Going back from the provider without completing login cancels the pending authorization. Rise lists tools automatically. Signing in or testing does not run a tool, change the active account or enable the server.
 4. Review the names, descriptions and labels. Labels are hints from the server, not permission checks. Choose **Save disabled** to keep the configuration private, or **Save and enable** and confirm the shared access. Rise tests again before saving or enabling. The overview shows the last test, not a live health check.
 5. In an approved test chat, try “List the tools on docs.” Then try a read-only request against non-sensitive test data. Verify the same access in a test group. Turn the server off in the overview to stop new calls. This keeps its credentials.
 
@@ -127,19 +127,10 @@ All approved chats share the provider account and its costs.
 
 ### MCP Configuration
 
-No MCP origin is approved by default. Add these public HTTPS origins to `vars` in **`wrangler.jsonc` only**, replacing the examples. Merge with existing variables. Both npm and `just deploy` read this file for Rise. Do not add them to `wrangler.sandbox.jsonc`.
+Rise uses the endpoint entered by the administrator. It does not need a list of service domains in the Worker configuration.
 
-```json
-{
-  "vars": {
-    "MCP_SERVER_ORIGINS": "https://docs.example.com,https://issues.example.com",
-    "MCP_OAUTH_ORIGINS": "https://accounts.example.com"
-  }
-}
-```
-
-- Use only trusted hosts, DNS and paths. Do not allow proxies or private gateways. List origins without paths, ports or trailing slashes. Enter the path in the admin page, for example `https://docs.example.com/mcp`. Use letters, digits, hyphens, underscores, dots and slashes. IP addresses, URL credentials, query strings, fragments and HTTP redirects are not supported.
-- MCP OAuth can use the server's own origin. Approve any additional origins for resource metadata, issuer, authorization, registration or token requests in `MCP_OAUTH_ORIGINS`. This list cannot authorize tool calls. Neither list grants access to model providers.
+- Use a service whose host, DNS and paths you trust. Enter a lowercase public HTTPS hostname and an optional path made of letters, digits, hyphens, underscores, dots and slashes. Do not use IP addresses, ports, URL credentials, query strings, fragments or private gateways. Rise does not follow HTTP redirects.
+- Rise discovers OAuth sites from the service metadata. It asks before contacting a new external site for metadata, authorization, registration or tokens. Approval applies to this connection only. Rise keeps the approved sites with the encrypted grant so it can refresh access. They cannot receive MCP tool calls or model credentials.
 - For Bearer and OAuth, configure [`ENCRYPTION_KEY`](#credentials-and-device-login) and keep it stable. OAuth requires an HTTPS admin session, not just API access. The server must publish protected resource metadata for the endpoint and authorization server or OpenID configuration with the exact issuer, authorization code flow and PKCE `S256`.
 - Rise uses OAuth 2.1 with a per-issuer redirect URL: `https://<rise-host>/api/agent/mcp/oauth/callback/<issuerKey>`. Copy the exact URL from the editor. If Dynamic Client Registration (DCR) is available, Rise registers a web client only when you choose to connect. Otherwise, register that redirect URL with the provider and enter the **Client ID** and, if required, **Client secret**. Login uses the admin's browser, not Telegram.
 
@@ -183,11 +174,11 @@ MCP servers receive the selected tool and its arguments. This can include messag
 
 ### MCP Connections
 
-- **Cannot test:** Check the exact HTTPS origins, supported path, published metadata, scopes and credentials. A 401 alone does not mean OAuth is supported. If a test is stale, reload settings and test again. A catalog larger than the nested output limit must be reduced on the server.
+- **Cannot test:** Check the service URL, published metadata, scopes and credentials. If the OAuth destinations changed, test again and review the new sites. A 401 alone does not mean OAuth is supported. If a test is stale, reload settings and test again. A catalog larger than the nested output limit must be reduced on the server.
 - **Reauthorization required:** Open the server settings and authorize again. With a refresh token, Rise renews access on demand. If no refresh token was issued, sign in again when access expires. An expired Rise session or login attempt requires a new login. If a tool or the initial tool list requires additional scopes, Rise shows the expanded request for your review. If the current client does not cover these scopes, register a replacement or enter a suitable pre-registered client. The draft does not change the shared connection until you save. Only approve them if all eligible chats should have this access. Rise does not expand permissions during refresh or repeat the failed call. A script that has finished or timed out cannot start a new MCP request.
 - **Client rejected:** If the provider rejects the client registration during refresh or sign-in, choose **Reauthorize**. Rise requests a new registration or asks for a replacement **Client ID** and **Client secret**. You do not need to disconnect first.
 - **Disconnect** removes the local OAuth credentials and pending login and disables the server. **Remove** also deletes the configuration. Neither revokes permission at the provider. Revoke it there if necessary.
-- **Unknown outcome:** Check the remote service before repeating an operation. If MCP access expires or needs new consent during a request, Rise sends a fixed warning instead of the tool result. It suppresses the warning if the chat, model or a used server is no longer authorized, or if the request was reset. Rise does not automatically resubmit a dispatched `tools/call`. It cannot guarantee exactly-once execution across services. Disabling, revoking chat access or using `/reset` cannot undo an operation already sent.
+- **Unknown outcome:** Check the remote service before repeating an operation. Rise sends a warning if the model cannot answer after a tool call was sent, or if MCP access expires or needs new consent during a request. It suppresses the warning if the chat, model or a used server is no longer authorized, or if the request was reset. Rise does not automatically resubmit a dispatched `tools/call`. It cannot guarantee exactly-once execution across services. Disabling, revoking chat access or using `/reset` cannot undo an operation already sent.
 
 ### Webhook Registration
 
@@ -249,7 +240,9 @@ Rise avoids Pi login flows that can change model permissions (GitHub Copilot), e
 
 ### Custom OpenAI-Compatible Providers
 
-The deployment operator must approve each public HTTPS origin before deployment. For example, add `"vars": { "CUSTOM_PROVIDER_ORIGINS": "https://api.example.com,https://models.example.org" }` to `wrangler.jsonc`.
+Enter the full base URL in the admin page, for example `https://api.example.com/v1`. Use the same [HTTPS and path rules](#mcp-configuration) as for MCP, but omit the trailing slash. Save the provider before setting its API key. Changing the endpoint removes the saved key.
+
+**Upgrading from an origin list:** Rise no longer reads the deployment list. Before upgrading, review existing custom providers. Disconnect or remove any endpoint that should no longer receive requests. Remove obsolete list settings from your Worker configuration.
 
 Use only services whose DNS and paths you control or trust. Do not allow private gateways, shared proxies or untrusted subdomains. Use a separate API key for each custom provider.
 

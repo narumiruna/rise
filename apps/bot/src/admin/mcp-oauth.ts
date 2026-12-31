@@ -14,6 +14,7 @@ import {
   startAuthorization,
 } from "@earendil-works/pi-mcp/oauth"
 import type { McpError, McpOAuthInfo, McpOAuthStart } from "@narumitw/rise-contracts"
+import { validOrigin } from "@narumitw/rise-contracts/endpoints"
 import { readJson } from "./json"
 import { digest } from "./sessions"
 
@@ -46,6 +47,7 @@ export function check(ok: unknown, code: McpError = "conflict", status?: number)
 }
 
 type Issuer = {
+  oauthOrigins: string[]
   metadata: AuthorizationServerMetadata
   redirectUrl: string
   resource: string
@@ -55,11 +57,21 @@ type Client = Issuer & { clientInformation: OAuthClientInformation; registeredSc
 export type Pending = Client & { codeVerifier: string }
 export type Credentials = Client & { access: string; refresh?: string; expires?: number }
 
+export class ConfirmOrigin extends McpFailure {
+  constructor(readonly origin: string) {
+    super("origin", 400)
+  }
+}
+
+function destinations(info: Issuer) {
+  return [new URL(info.resource).origin, ...(info.oauthOrigins ?? [])]
+}
+
 function approved(value: string, origins: string[]) {
   const url = new URL(value)
   check(
-    url.protocol === "https:" &&
-      origins.includes(url.origin) &&
+    validOrigin(url.origin) &&
+      (value === url.origin || value.startsWith(`${url.origin}/`)) &&
       !url.username &&
       !url.password &&
       !url.hash &&
@@ -67,10 +79,12 @@ function approved(value: string, origins: string[]) {
     "origin",
     400,
   )
+  if (!origins.includes(url.origin)) throw new ConfirmOrigin(url.origin)
   return url
 }
 
-export function validateIssuer({ metadata }: Issuer, origins: string[]) {
+export function validateIssuer(info: Issuer, origins = destinations(info)) {
+  const { metadata } = info
   for (const endpoint of [
     metadata.issuer,
     metadata.authorization_endpoint,
@@ -79,6 +93,7 @@ export function validateIssuer({ metadata }: Issuer, origins: string[]) {
   ]) {
     if (endpoint) check(!approved(endpoint, origins).search, "origin", 400)
   }
+  return origins
 }
 
 // Discovery only performs GETs. Each other step gets one POST to an exact,
@@ -144,7 +159,22 @@ export async function discoverIssuer(
     .replaceAll("/", "_")
     .replaceAll("+", "-")
     .replaceAll("=", "")
+  // Only remember destinations in this discovery, not all the origins
+  // offered by the browser or a previous registration.
+  const serverOrigin = new URL(endpoint).origin
+  const oauthOrigins = [
+    ...new Set(
+      [
+        resourceMetadataUrl?.origin,
+        new URL(issuer).origin,
+        new URL(metadata.authorization_endpoint).origin,
+        new URL(metadata.token_endpoint).origin,
+        metadata.registration_endpoint && new URL(metadata.registration_endpoint).origin,
+      ].filter((value): value is string => !!value && value !== serverOrigin),
+    ),
+  ]
   const info: Issuer = {
+    oauthOrigins,
     resource,
     scope: scope ?? resourceInfo.scopes_supported?.join(" ") ?? "",
     redirectUrl: `${origin}/api/agent/mcp/oauth/callback/${issuerKey}`,
@@ -205,6 +235,7 @@ export async function proposal(
     if (!covers(registeredScope, info.scope)) client = undefined
   }
   const oauth: McpOAuthInfo = {
+    oauthOrigins: info.oauthOrigins,
     issuer: metadata.issuer,
     scope: info.scope,
     redirectUrl,
@@ -217,10 +248,10 @@ export async function proposal(
 export async function beginLogin(
   input: McpOAuthStart,
   plan: Awaited<ReturnType<typeof proposal>>,
-  origins: string[],
   current: () => boolean,
 ) {
   const { info, oauth } = plan
+  const origins = destinations(info)
   const { metadata, redirectUrl, scope } = info
   check(input.fingerprint === oauth.fingerprint)
   let registeredScope = input.clientId ? scope : (plan.registeredScope ?? scope)
@@ -306,21 +337,32 @@ function credentials(client: Client, tokens: OAuthTokens): Credentials {
   }
 }
 
+// RFC 6749 §2.3.1 encodes each component as form data before HTTP Basic.
+// Leave public clients and client_secret_post to the SDK.
+function basicAuthentication({ clientInformation, metadata }: Client) {
+  const { client_id, client_secret } = clientInformation
+  const methods = metadata.token_endpoint_auth_methods_supported
+  if (!client_secret || (methods?.length && !methods.includes("client_secret_basic"))) return
+  const form = (value: string) => new URLSearchParams([["", value]]).toString().slice(1)
+  return (headers: Headers) =>
+    headers.set("Authorization", `Basic ${btoa(`${form(client_id)}:${form(client_secret)}`)}`)
+}
+
 // Use Pi's single-request primitives. The interactive helper can repeat an
 // invalid code exchange; the transport helper can replay a dispatched call.
 export async function finishLogin(
   { codeVerifier, ...client }: Pending,
   code: string,
   iss: string | undefined,
-  origins: string[],
   current: () => boolean,
 ) {
-  validateIssuer(client, origins)
+  const origins = validateIssuer(client)
   const { metadata } = client
   if (iss !== undefined || metadata.authorization_response_iss_parameter_supported)
     check(iss === metadata.issuer, "expired")
   const tokens = await exchangeAuthorizationCode(metadata.issuer, {
     ...client,
+    addClientAuthentication: basicAuthentication(client),
     codeVerifier,
     code,
     fetch: boundedFetch(origins, current, metadata.token_endpoint),
@@ -328,12 +370,13 @@ export async function finishLogin(
   return credentials(client, tokens)
 }
 
-export async function refreshLogin(client: Credentials, origins: string[], current: () => boolean) {
+export async function refreshLogin(client: Credentials, current: () => boolean) {
   const { metadata, refresh } = client
-  validateIssuer(client, origins)
+  const origins = validateIssuer(client)
   check(refresh, "authentication", 502)
   const tokens = await refreshAuthorization(metadata.issuer, {
     ...client,
+    addClientAuthentication: basicAuthentication(client),
     refreshToken: refresh,
     fetch: boundedFetch(origins, current, metadata.token_endpoint),
   }).catch(tokenFailure)

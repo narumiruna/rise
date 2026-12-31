@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
 import { createIntl } from "react-intl"
 import { message, messages } from "../src/i18n/messages.ts"
 import {
-  approvedEndpoint,
+  approveOrigin,
   authorizationUrl,
   connection,
   mcpError,
@@ -16,24 +17,33 @@ const fields = { id: "docs-2", endpoint: `${origin}/mcp` }
 const saved = { ...fields, revision: "v1", authMode: "bearer", hasToken: true }
 const draft = "01234567-89ab-4cde-8234-567890abcdef"
 
-test("MCP IDs and approved HTTPS endpoints are checked before discovery", () => {
+test("MCP IDs are checked before discovery", () => {
   for (const id of ["a", fields.id, "a".repeat(32)]) assert.ok(validId(id))
   for (const id of ["", "1", "Docs", "a/b", "a_b", "a".repeat(33)]) assert.ok(!validId(id))
-  for (const url of [origin, fields.endpoint, `${origin}/v1/mcp/`]) {
-    assert.ok(approvedEndpoint(url, [origin]))
-    assert.ok(!approvedEndpoint(url, []))
+})
+
+test("MCP and provider forms accept public HTTPS endpoints, with a trailing slash only for MCP", () => {
+  for (const url of [origin, fields.endpoint, "https://api.other.net/v1"]) {
+    assert.ok(validEndpoint(url, "mcp"))
+    assert.ok(validEndpoint(url, "provider"))
+    assert.ok(validEndpoint(`${url}/`, "mcp"))
+    assert.ok(!validEndpoint(`${url}/`, "provider"))
   }
   for (const url of [
     "not a URL",
     "http://docs.example.com",
     "https://user@docs.example.com",
     `${origin}:443/mcp`,
-    `${origin}.example.net`,
+    "https://127.0.0.1/mcp",
+    "https://localhost",
+    "https://api.internal",
     `${origin}/a/../b`,
     `${origin}/mcp?`,
     `${origin}/#fragment`,
-  ])
-    assert.ok(!approvedEndpoint(url, [origin]), url)
+  ]) {
+    assert.ok(!validEndpoint(url, "mcp"), url)
+    assert.ok(!validEndpoint(url, "provider"), url)
+  }
 })
 
 test("MCP auto-detection is anonymous and existing Bearer tokens are bound to the saved endpoint", () => {
@@ -72,6 +82,43 @@ test("OAuth drafts are only sent with OAuth, never with a Bearer token", () => {
   })
 })
 
+test("OAuth approval resumes one discovery with its draft, not a Bearer token or unrelated sites", () => {
+  const original = connection({ ...fields, mode: "oauth" }, saved, undefined, draft)
+  const first = "https://login.example.com"
+  const second = "https://auth.example.com"
+  const prompt = {
+    connection: { ...original, token: "unused" },
+    oauthOrigins: [],
+    confirmOrigin: first,
+  }
+  const resume = approveOrigin(prompt)
+  assert.deepEqual(resume, { ...original, login: true, oauthOrigins: [first] })
+  assert.deepEqual(prompt.oauthOrigins, [])
+  assert.deepEqual(
+    approveOrigin({ ...prompt, oauthOrigins: resume.oauthOrigins, confirmOrigin: second }),
+    {
+      ...original,
+      login: true,
+      oauthOrigins: [first, second],
+    },
+  )
+  assert.deepEqual(resume.oauthOrigins, [first])
+  assert.deepEqual(connection({ ...fields, mode: "oauth" }, saved, undefined, draft), original)
+  const changed = connection({ ...fields, endpoint: `${origin}/new`, mode: "oauth" }, saved)
+  assert.deepEqual(changed, {
+    ...fields,
+    endpoint: `${origin}/new`,
+    revision: "v1",
+    authMode: "oauth",
+  })
+  assert.deepEqual(approveOrigin({ ...prompt, connection: changed, confirmOrigin: second }), {
+    ...changed,
+    draft: undefined,
+    login: true,
+    oauthOrigins: [second],
+  })
+})
+
 test("MCP callbacks strip the fragment and accept only an opaque draft or a known error", () => {
   function consume(hash) {
     const location = new URL(`https://rise.example.com/?section=MCP+Servers#${hash}`)
@@ -93,17 +140,21 @@ test("MCP callbacks strip the fragment and accept only an opaque draft or a know
   }
 })
 
-test("OAuth start only navigates to HTTPS authorization URLs", () => {
-  const url = "https://auth.example.com/authorize?response_type=code"
-  assert.equal(authorizationUrl(url), url)
+test("OAuth start navigates only to the server or a reviewed HTTPS site for this connection", () => {
+  const oauthOrigins = ["https://auth.example.com"]
+  const url = `${oauthOrigins[0]}/authorize?response_type=code`
+  assert.equal(authorizationUrl(url, fields.endpoint, oauthOrigins), url)
+  assert.equal(authorizationUrl(`${origin}/authorize`, fields.endpoint, []), `${origin}/authorize`)
+  assert.throws(() => authorizationUrl(url, fields.endpoint, []))
   for (const invalid of [
     "javascript:void(0)",
     "//other.example.com",
     "http://example.com",
-    "https://user@example.com",
+    "https://user@auth.example.com",
+    "https://auth.example.com.other.net/authorize",
     `${url}#fragment`,
   ]) {
-    assert.throws(() => authorizationUrl(invalid))
+    assert.throws(() => authorizationUrl(invalid, fields.endpoint, oauthOrigins))
   }
 })
 

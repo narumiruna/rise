@@ -6,13 +6,8 @@ import type {
   AgentSettings,
   ProviderAction,
 } from "@narumitw/rise-contracts"
-import {
-  approvedEndpoint,
-  approvedOrigins,
-  discover,
-  type Endpoint,
-  parseCustom,
-} from "../agent/custom"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
+import { discover, type Endpoint, parseCustom } from "../agent/custom"
 import { builtins, defaultModel, type ModelEnv, type Snapshot } from "../agent/models"
 import { ProviderAuth } from "./auth"
 
@@ -31,7 +26,6 @@ function reference(value: AgentModel): AgentModel {
 export class Providers {
   readonly auth: ProviderAuth
   readonly #kv: DurableObjectStorage["kv"]
-  readonly #origins: string[]
   #custom: Endpoint[]
   #policy: Policy
   #writing = false
@@ -39,7 +33,6 @@ export class Providers {
   constructor(storage: DurableObjectStorage, env: ModelEnv) {
     this.#kv = storage.kv
     this.auth = new ProviderAuth(storage, env)
-    this.#origins = approvedOrigins(env.CUSTOM_PROVIDER_ORIGINS)
     this.#custom = this.#kv.get<Endpoint[]>(customKey) ?? []
     const previous = this.#kv.get<Policy>(policyKey)
     if (previous) this.#policy = previous
@@ -65,7 +58,7 @@ export class Providers {
     const custom = this.#endpoint(model.provider)
     if (
       custom &&
-      approvedEndpoint(custom.endpoint, this.#origins) &&
+      validEndpoint(custom.endpoint, "provider") &&
       custom.modelIds.includes(model.modelId)
     )
       return ["off"]
@@ -86,9 +79,9 @@ export class Providers {
         apiKey: true,
         oauth: false,
         missingSecret: null,
-        unavailable: approvedEndpoint(config.endpoint, this.#origins)
+        unavailable: validEndpoint(config.endpoint, "provider")
           ? undefined
-          : "The administrator has not approved this endpoint’s origin.",
+          : "Use a valid public HTTPS endpoint.",
         models: config.modelIds.map((id) => ({ id, name: id, thinkingLevels: ["off"] })),
       }
     }
@@ -117,7 +110,6 @@ export class Providers {
       codex: this.auth.codexStatus(),
       login: this.auth.login(),
       encryptionAvailable: this.auth.encryptionAvailable,
-      customOrigins: this.#origins,
     }
   }
 
@@ -163,7 +155,7 @@ export class Providers {
 
   async discover(id: string, endpoint?: string) {
     const config = this.#endpoint(id)
-    if (!config || !approvedEndpoint(config.endpoint, this.#origins)) return 400
+    if (!config || !validEndpoint(config.endpoint, "provider")) return 400
     if (endpoint !== config.endpoint) return 409
     const { revision } = this.auth.status(id, config.endpoint)
     const auth = await this.auth.resolve(id, config.endpoint)
@@ -223,7 +215,7 @@ export class Providers {
 
   async #connect(input: ProviderAction) {
     if (input.action === "save") {
-      const value = parseCustom(input.provider, this.#origins)
+      const value = parseCustom(input.provider)
       if (!value || builtins.has(value.id)) return 400
       const previous = this.#endpoint(value.id)
       if (!previous && this.#custom.length >= 32) return 409

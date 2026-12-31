@@ -295,6 +295,14 @@ export function Connection({
                       )
                   }}
                 >
+                  {provider.endpoint && (
+                    <Text as="p" size="2" mb="2" color="orange" highContrast id="key-risk">
+                      <Message
+                        id="custom.keyRisk"
+                        values={{ endpoint: <Code>{provider.endpoint}</Code> }}
+                      />
+                    </Text>
+                  )}
                   <Flex gap="2" wrap="wrap" align="end">
                     <label htmlFor="provider-key">
                       {t(source ? "connection.newKey" : "connection.apiKey")}
@@ -308,7 +316,7 @@ export function Connection({
                         autoComplete="off"
                         spellCheck={false}
                         readOnly={busy}
-                        aria-describedby="key-note"
+                        aria-describedby={provider.endpoint ? "key-risk key-note" : "key-note"}
                       />
                     </label>
                     <Button type="submit" disabled={busy}>

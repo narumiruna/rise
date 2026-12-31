@@ -1,4 +1,10 @@
-import type { McpAuthMode, McpConnection, McpError, McpServer } from "@narumitw/rise-contracts"
+import type {
+  McpAuthMode,
+  McpConnection,
+  McpDiscovery,
+  McpError,
+  McpServer,
+} from "@narumitw/rise-contracts"
 import type { MessageId } from "./i18n"
 
 export const mcpPath = "/api/agent/mcp"
@@ -40,17 +46,6 @@ export function validId(id: string) {
   return /^[a-z][a-z0-9-]{0,31}$/.test(id)
 }
 
-export function approvedEndpoint(endpoint: string, origins: string[]) {
-  if (endpoint.length > 512 || !URL.canParse(endpoint)) return false
-  const url = new URL(endpoint)
-  return (
-    url.protocol === "https:" &&
-    origins.includes(url.origin) &&
-    /^(\/[\w.-]+)*\/?$/.test(url.pathname) &&
-    (endpoint === url.origin || endpoint === url.origin + url.pathname)
-  )
-}
-
 export function canKeepToken(server: McpServer | undefined, endpoint: string) {
   return server?.authMode === "bearer" && server.hasToken && server.endpoint === endpoint
 }
@@ -74,9 +69,31 @@ export function connection(
   return result
 }
 
-export function authorizationUrl(value: string) {
+export type OriginRequest = Extract<McpDiscovery, { confirmOrigin: string }>
+
+// Only an explicit approval resumes discovery. Never carry a Bearer token into OAuth.
+export function approveOrigin({ connection, oauthOrigins, confirmOrigin }: OriginRequest) {
+  const { id, endpoint, revision, draft } = connection
+  return {
+    id,
+    endpoint,
+    revision,
+    draft,
+    authMode: "oauth",
+    login: true,
+    oauthOrigins: [...oauthOrigins, confirmOrigin],
+  }
+}
+
+export function authorizationUrl(value: string, endpoint: string, oauthOrigins: string[]) {
   const url = new URL(value)
-  if (url.protocol !== "https:" || url.username || url.password || url.hash)
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    (url.origin !== new URL(endpoint).origin && !oauthOrigins.includes(url.origin))
+  )
     throw new Error("Invalid authorization URL")
   return url.href
 }

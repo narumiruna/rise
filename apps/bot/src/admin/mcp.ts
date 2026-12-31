@@ -1,6 +1,6 @@
 import type { McpConnection, McpDiscovery, McpServer, McpSettings } from "@narumitw/rise-contracts"
+import { validEndpoint, validOrigin } from "@narumitw/rise-contracts/endpoints"
 import { z } from "zod"
-import { approvedEndpoint, approvedOrigins } from "../agent/custom"
 import type { ModelEnv, Snapshot } from "../agent/models"
 import {
   discoverMcp,
@@ -11,7 +11,7 @@ import {
 } from "../mcp-client"
 import { json } from "./json"
 import { type AdminRequest, type Grant, McpLogin } from "./mcp-login"
-import { check, McpFailure } from "./mcp-oauth"
+import { ConfirmOrigin, check, McpFailure } from "./mcp-oauth"
 import { type Sealed, SecretBox } from "./secret-box"
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/)
@@ -28,9 +28,11 @@ const connection = target.extend({
     .nullish(),
   draft: z.uuid().optional(),
 })
-const discovery = connection.extend({ login: z.literal(true).optional() })
+const oauthOrigins = z.array(z.string().refine(validOrigin)).max(5).optional()
+const discovery = connection.extend({ login: z.literal(true).optional(), oauthOrigins })
 const ticket = z.strictObject({ draft: z.uuid() })
 const start = target.extend({
+  oauthOrigins,
   draft: z.uuid().optional(),
   authMode: z.literal("oauth"),
   fingerprint: z.string(),
@@ -53,7 +55,6 @@ function binding({ id, endpoint }: McpConnection) {
 export class McpServers {
   readonly #kv: SyncKvStorage
   readonly #box: SecretBox
-  readonly #origins: string[]
   readonly #login: McpLogin
   readonly #tests = new WeakMap<Stored, symbol>()
   #servers: Stored[]
@@ -61,8 +62,7 @@ export class McpServers {
   constructor(storage: DurableObjectStorage, env: ModelEnv) {
     this.#kv = storage.kv
     this.#box = new SecretBox(env.ENCRYPTION_KEY)
-    this.#origins = approvedOrigins(env.MCP_SERVER_ORIGINS)
-    this.#login = new McpLogin(this.#kv, this.#box, approvedOrigins(env.MCP_OAUTH_ORIGINS))
+    this.#login = new McpLogin(this.#kv, this.#box)
     const saved = this.#kv.get<Stored[]>(key) ?? []
     this.#servers = saved.map((server): Stored => {
       // Never promote a restricted unpublished configuration to global access.
@@ -80,17 +80,12 @@ export class McpServers {
     if (this.#servers.some((s, i) => s !== saved[i])) this.#kv.put(key, this.#servers)
   }
 
-  #approved(endpoint: string) {
-    return approvedEndpoint(endpoint.replace(/\/$/, ""), this.#origins)
-  }
-
   #find(id: string) {
     return this.#servers.find((s) => s.id === id)
   }
 
   #settings(): McpSettings {
     return {
-      origins: this.#origins,
       encryptionAvailable: this.#box.available,
       servers: this.#servers.map(({ secret, grant, ...server }) => ({
         ...server,
@@ -131,6 +126,8 @@ export class McpServers {
         }
         const { data } = discovery.safeParse(body)
         check(data, "invalid", 400)
+        if (data.oauthOrigins?.length)
+          check(admin.session && admin.origin.startsWith("https://"), "expired", 403)
         return json(await this.#discover(data, admin))
       }
       const { data } = action.safeParse(body)
@@ -157,6 +154,8 @@ export class McpServers {
       const tools = await this.#test(server, current)
       check(current())
       check(previous || this.#servers.length < 8, "limit")
+      // The authorization can expire while tools/list is in flight.
+      if (server.grant) check(!this.#login.reconnect(server.grant), "authentication", 502)
       server.lastTest = { at: Date.now(), count: tools.length }
       server.enabled = data.enabled
       return json(this.#replace(data.id, server))
@@ -176,7 +175,7 @@ export class McpServers {
       return this.#login.finish(
         body,
         admin,
-        (s) => this.#approved(s.endpoint) && this.#find(s.id)?.revision === s.revision,
+        (s) => validEndpoint(s.endpoint, "mcp") && this.#find(s.id)?.revision === s.revision,
       )
     if (route === "/oauth/cancel") {
       const { data } = z.union([ticket, z.strictObject({ cancel: z.uuid() })]).safeParse(body)
@@ -208,7 +207,7 @@ export class McpServers {
     const previous = this.#find(id)
     check(previous?.revision === revision)
     check(previous || this.#servers.length < 8, "limit")
-    check(this.#approved(endpoint), "origin", 400)
+    check(validEndpoint(endpoint, "mcp"), "origin", 400)
     check((!draft || authMode === "oauth") && (!token || authMode === "bearer"), "invalid", 400)
     const server: Stored = { id, endpoint, revision: revision ?? "", enabled: false, authMode }
     if (authMode === "bearer") {
@@ -234,16 +233,35 @@ export class McpServers {
   }
 
   async #discover(
-    input: McpConnection & { login?: true },
+    input: McpConnection & { login?: true; oauthOrigins?: string[] },
     admin: AdminRequest,
   ): Promise<McpDiscovery> {
     const { server, current, previous } = this.#candidate(input, admin)
     const { id, endpoint, authMode } = server
     const connection = { id, endpoint, authMode, revision: input.revision, draft: input.draft }
-    const info = async (challenge?: McpChallenge) => {
-      const { oauth } = await this.#login.inspect(server, admin, current, server.grant, challenge)
-      check(current())
-      return input.draft ? { oauth, connection } : { oauth }
+    const info = async (challenge?: McpChallenge): Promise<McpDiscovery> => {
+      try {
+        const { oauth } = await this.#login.inspect(
+          server,
+          admin,
+          current,
+          server.grant,
+          input.oauthOrigins,
+          challenge,
+        )
+        check(current())
+        return input.draft ? { oauth, connection } : { oauth }
+      } catch (error) {
+        if (!(error instanceof ConfirmOrigin)) throw error
+        check(current())
+        const confirmed = input.oauthOrigins ?? []
+        check(confirmed.length < 5, "limit")
+        return {
+          confirmOrigin: error.origin,
+          oauthOrigins: confirmed,
+          connection: { ...connection, authMode: "oauth" },
+        }
+      }
     }
     const needsScope = () => server.grant && this.#login.needsScope(server.grant)
     if (authMode === "oauth" && (input.login || !server.grant || (input.draft && needsScope())))
@@ -322,7 +340,7 @@ export class McpServers {
   }
 
   #status(server: Stored) {
-    if (!server.enabled || !this.#approved(server.endpoint)) return "stale"
+    if (!server.enabled || !validEndpoint(server.endpoint, "mcp")) return "stale"
     if (server.authMode === "none") return "ready"
     if (!this.#box.available) return "stale"
     if (server.authMode === "bearer") return server.secret ? "ready" : "stale"

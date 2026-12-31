@@ -6,8 +6,8 @@ import type {
   McpOAuthStart,
   McpServer,
   McpSettings,
-  McpTool,
 } from "@narumitw/rise-contracts"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
 import {
   ArrowLeftIcon,
   CheckCircledIcon,
@@ -17,25 +17,24 @@ import {
 } from "@radix-ui/react-icons"
 import { Button, Heading, TextField } from "@radix-ui/themes"
 import { useEffect, useRef, useState } from "react"
-import { useIntl } from "react-intl"
 import { post } from "./auth"
 import { type MessageId, useMessage } from "./i18n"
 import {
   type AuthChoice,
-  approvedEndpoint,
+  approveOrigin,
   authorizationUrl,
   canKeepToken,
   connection,
   type Fields,
   mcpPath,
+  type OriginRequest,
   validId,
 } from "./mcp"
 import { Confirmation, Failure, Tools, useMcpRequest } from "./mcp-controls"
 
 export type Edit = {
   server?: McpServer
-  oauth?: McpOAuthInfo
-  restored?: { id: string; endpoint: string; draft: string; tools?: McpTool[] }
+  discovery?: McpDiscovery
 }
 
 type Action = "save" | "saveOff" | "remove" | "disconnect"
@@ -52,8 +51,6 @@ function OAuthDetails({
   const t = useMessage()
   const [copied, setCopied] = useState<MessageId>()
   const manual = info.registration === "manual"
-  const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => heading.current?.focus(), [])
   return (
     <form
       method="post"
@@ -70,12 +67,24 @@ function OAuthDetails({
         onStart(manual ? { clientId, ...(clientSecret && { clientSecret }) } : {})
       }}
     >
-      <Heading as="h3" size="3" ref={heading} tabIndex={-1}>
+      <Heading as="h3" size="3" id="mcp-review" tabIndex={-1}>
         {t("mcp.reviewOAuth")}
       </Heading>
       <dl>
         <dt>{t("mcp.issuer")}</dt>
         <dd>{info.issuer}</dd>
+        {!!info.oauthOrigins.length && (
+          <>
+            <dt>{t("mcp.oauthOrigins")}</dt>
+            <dd>
+              {info.oauthOrigins.map((origin) => (
+                <div key={origin}>
+                  <code dir="ltr">{origin}</code>
+                </div>
+              ))}
+            </dd>
+          </>
+        )}
         <dt>{t("mcp.scopes")}</dt>
         <dd>{info.scope || t("mcp.defaultScope")}</dd>
         <dt>{t("mcp.callback")}</dt>
@@ -137,7 +146,7 @@ function OAuthDetails({
 }
 
 export function McpEditor({
-  initial: { server, restored, oauth: challenge },
+  initial: { server, discovery: initialDiscovery },
   settings,
   busy,
   onExpired,
@@ -152,18 +161,20 @@ export function McpEditor({
   onDone(settings: McpSettings, message: MessageId, id: string): void
 }) {
   const t = useMessage()
-  const intl = useIntl()
+  const restored = initialDiscovery?.connection
   const { run, pending, error, setError } = useMcpRequest(onExpired)
   const [fields, setFields] = useState<Fields>({
     id: restored?.id ?? server?.id ?? "",
     endpoint: restored?.endpoint ?? server?.endpoint ?? "",
-    mode: restored || challenge ? "oauth" : (server?.authMode ?? "auto"),
+    mode: initialDiscovery ? "oauth" : (server?.authMode ?? "auto"),
   })
   const { id, endpoint, mode } = fields
   const token = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState(restored?.draft)
-  const [tools, setTools] = useState(restored?.tools)
-  const [oauth, setOAuth] = useState(challenge)
+  const [discovery, setDiscovery] = useState(initialDiscovery)
+  const tools = discovery && "tools" in discovery ? discovery.tools : undefined
+  const oauth = discovery && "oauth" in discovery ? discovery.oauth : undefined
+  const approval = discovery && "confirmOrigin" in discovery ? discovery : undefined
   const [invalid, setInvalid] = useState<{ field: string; message: MessageId }>()
   const [confirm, setConfirm] = useState<Action>()
   const retained = canKeepToken(server, endpoint)
@@ -172,9 +183,14 @@ export function McpEditor({
   const locked = busy || pending
 
   useEffect(() => {
+    if (document.getElementById("mcp-review")) return
     document.getElementById("page-heading")?.focus({ preventScroll: true })
     window.scrollTo(0, 0)
   }, [])
+
+  useEffect(() => {
+    if (approval || oauth) document.getElementById("mcp-review")?.focus()
+  }, [approval, oauth])
 
   function change(patch: Partial<Fields>) {
     if (draft) {
@@ -184,8 +200,7 @@ export function McpEditor({
     if (token.current && (patch.endpoint !== undefined || patch.id !== undefined))
       token.current.value = ""
     setFields({ ...fields, ...patch })
-    setTools(undefined)
-    setOAuth(undefined)
+    setDiscovery(undefined)
     setError(undefined)
     setInvalid(undefined)
   }
@@ -200,8 +215,7 @@ export function McpEditor({
     if (!validId(id)) return reject("mcp-id", "mcp.idHint")
     if (!server && settings.servers.some((s) => s.id === id))
       return reject("mcp-id", "custom.idTaken")
-    if (!approvedEndpoint(endpoint, settings.origins))
-      return reject("mcp-endpoint", "mcp.invalidEndpoint")
+    if (!validEndpoint(endpoint, "mcp")) return reject("mcp-endpoint", "mcp.invalidEndpoint")
     if (mode === "bearer" && !retained && !token.current?.value.trim())
       return reject("mcp-token", "mcp.tokenRequired")
     return true
@@ -213,30 +227,33 @@ export function McpEditor({
   }
 
   function failed(message: MessageId) {
-    setTools(undefined)
-    if (message === "mcp.expired" || message === "mcp.conflict") {
+    const expired = message === "mcp.expired" || message === "mcp.conflict"
+    if (expired) {
       onDiscard()
       setDraft(undefined)
-      setOAuth(undefined)
     }
+    if (expired || tools) setDiscovery(undefined)
   }
 
-  function test(login = false) {
+  function test(intent: "test" | "login" | OriginRequest = "test") {
     if (locked || noKey || !valid()) return
     setInvalid(undefined)
-    setTools(undefined)
-    setOAuth(undefined)
-    const body = current()
+    setDiscovery(undefined)
+    const body =
+      intent === "test"
+        ? current()
+        : intent === "login"
+          ? { ...current(), login: true }
+          : approveOrigin(intent)
     void run(
-      () => post<McpDiscovery>(`${mcpPath}/discover`, login ? { ...body, login: true } : body),
+      () => post<McpDiscovery>(`${mcpPath}/discover`, body),
       (result) => {
-        if ("oauth" in result) {
-          if (!draft) change({ mode: "oauth" })
-          setOAuth(result.oauth)
-        } else {
+        setDiscovery(result)
+        if ("tools" in result) {
           if (mode === "auto") setFields({ ...fields, mode: "none" })
-          setTools(result.tools)
           requestAnimationFrame(() => document.getElementById("mcp-test")?.focus())
+        } else {
+          setFields({ ...fields, mode: "oauth" })
         }
       },
       failed,
@@ -248,18 +265,20 @@ export function McpEditor({
     const body: McpOAuthStart = {
       ...connection(fields, server, undefined, draft),
       fingerprint: oauth.fingerprint,
+      oauthOrigins: oauth.oauthOrigins,
       ...client,
     }
     void run(
       () => post<McpOAuthRedirect>(`${mcpPath}/oauth/start`, body),
       (result) => {
-        const url = authorizationUrl(result.authorizationUrl)
+        const url = authorizationUrl(result.authorizationUrl, endpoint, oauth.oauthOrigins)
         // Back from the provider can cancel this login, but cannot finish it.
         window.history.replaceState({ ...window.history.state, mcpCancel: result.cancel }, "")
         window.location.assign(url)
       },
       (message) => {
-        if (message === "mcp.registration") setOAuth({ ...oauth, registration: "manual" })
+        if (message === "mcp.registration")
+          setDiscovery({ oauth: { ...oauth, registration: "manual" } })
         else failed(message)
       },
     )
@@ -372,18 +391,14 @@ export function McpEditor({
                 maxLength={512}
                 readOnly={locked}
                 value={endpoint}
-                placeholder={settings.origins.length ? `${settings.origins[0]}/mcp` : undefined}
+                placeholder="https://tools.example.com/mcp"
                 autoComplete="off"
                 spellCheck={false}
                 aria-describedby="mcp-origin-hint mcp-invalid"
                 aria-invalid={invalid?.field === "mcp-endpoint"}
                 onChange={(event) => change({ endpoint: event.target.value })}
               />
-              <small id="mcp-origin-hint">
-                {settings.origins.length
-                  ? t("mcp.endpointHint", { origins: intl.formatList(settings.origins) })
-                  : t("mcp.noOrigins")}
-              </small>
+              <small id="mcp-origin-hint">{t("mcp.endpointHint")}</small>
             </div>
           </div>
           <div className="mcp-fields mcp-auth">
@@ -428,12 +443,12 @@ export function McpEditor({
                       : "mcp.authorized",
                   )}
                 </span>
-                {!oauth && (
+                {!oauth && !approval && (
                   <Button
                     type="button"
                     disabled={locked || noKey}
                     variant="outline"
-                    onClick={() => test(true)}
+                    onClick={() => test("login")}
                   >
                     {t("mcp.reauthorize")}
                   </Button>
@@ -464,10 +479,10 @@ export function McpEditor({
             <Button
               id="mcp-test"
               type="submit"
-              variant={tools || oauth ? "outline" : "solid"}
-              disabled={locked || noKey || !settings.origins.length}
+              variant={discovery ? "outline" : "solid"}
+              disabled={locked || noKey}
             >
-              {t(tools || oauth ? "mcp.retest" : "mcp.testConnection")}
+              {t(discovery ? "mcp.retest" : "mcp.testConnection")}
             </Button>
             <div role="status" className={tools ? "mcp-note" : undefined}>
               {pending ? (
@@ -488,6 +503,37 @@ export function McpEditor({
             message={mode === "auto" && error === "mcp.authentication" ? "mcp.bearerOnly" : error}
             reload={back}
           />
+        )}
+        {approval && (
+          <section className="mcp-approval" aria-labelledby="mcp-review">
+            <Heading as="h3" size="3" id="mcp-review" tabIndex={-1}>
+              {t("mcp.confirmOrigin")}
+            </Heading>
+            <code dir="ltr">{approval.confirmOrigin}</code>
+            <p>{t("mcp.originRisk")}</p>
+            <div className="mcp-actions">
+              <Button
+                id="mcp-decline-origin"
+                type="button"
+                variant="outline"
+                disabled={locked}
+                onClick={() => {
+                  setDiscovery(undefined)
+                  document.getElementById("mcp-test")?.focus()
+                }}
+              >
+                {t("mcp.declineOrigin")}
+              </Button>
+              <Button
+                id="mcp-allow-origin"
+                type="button"
+                disabled={locked || noKey}
+                onClick={() => test(approval)}
+              >
+                {t("mcp.allowOrigin")}
+              </Button>
+            </div>
+          </section>
         )}
         {oauth && !noKey && <OAuthDetails info={oauth} busy={locked} onStart={start} />}
         {draft && <p className="mcp-note">{t(oauth ? "mcp.stepUp" : "mcp.staged")}</p>}

@@ -62,7 +62,10 @@ export async function mcpOAuthOutbound(request) {
     const body = new URLSearchParams(await request.text())
     assert.equal(origin, remote.issuer)
     assert.equal(body.get("resource"), endpoint)
-    if (remote.client)
+    if (remote.basic) {
+      assert.equal(Buffer.from(auth.slice(6), "base64").toString(), remote.basic)
+      assert.equal(body.has("client_secret"), false)
+    } else if (remote.client)
       assert.equal(
         auth,
         `Basic ${Buffer.from(`manual:${remote.clientSecret ?? secret}`).toString("base64")}`,
@@ -96,14 +99,14 @@ export async function mcpOAuthOutbound(request) {
     return Response.json({
       token_type: "Bearer",
       access_token: token(serial),
-      expires_in: 3600,
+      expires_in: remote.lifetime ?? 3600,
       refresh_token: remote.omitRefresh ? undefined : refresh(serial),
     })
   }
   assert.equal(request.url, endpoint)
   const { method, id, params } = await request.json()
   if (!auth) {
-    const extra = remote.fallback ? "" : `, resource_metadata="${docs}/meta"`
+    const extra = remote.fallback ? "" : `, resource_metadata="${remote.metadataHost ?? docs}/meta"`
     return new Response(null, {
       status: 401,
       headers: { "WWW-Authenticate": `Bearer scope="read"${extra}` },
@@ -119,6 +122,7 @@ export async function mcpOAuthOutbound(request) {
     })
   if (method === "notifications/initialized") return new Response(null, { status: 202 })
   if (method === "tools/list") {
+    if (remote.holdList) await holdSandbox()
     if (remote.expired === auth) return new Response(null, { status: 401 })
     if (remote.listScope && !remote.granted.split(" ").includes(remote.listScope))
       return new Response(null, {
@@ -159,8 +163,7 @@ export function registerMcpOAuthTests({
   encryption,
   sensitive,
 }) {
-  const origins = { MCP_SERVER_ORIGINS: { type: "text", value: docs } }
-  const env = { ...origins, ...encryption, MCP_OAUTH_ORIGINS: { type: "text", value: issuer } }
+  const env = encryption
   const server = async () => (await api("mcp")).servers[0]
   let state
   async function browser() {
@@ -209,6 +212,7 @@ export function registerMcpOAuthTests({
       ...connection,
       revision,
       login: true,
+      oauthOrigins: [issuer],
       draft: client.draft,
     })
     assert.equal(oauth.issuer, remote.issuer)
@@ -217,6 +221,7 @@ export function registerMcpOAuthTests({
       ...connection,
       revision,
       fingerprint: oauth.fingerprint,
+      oauthOrigins: oauth.oauthOrigins,
       ...client,
     })
     remote.cancel = cancel
@@ -260,10 +265,44 @@ export function registerMcpOAuthTests({
   }
 
   test("MCP OAuth: discovery pins approved origins, resource, issuer, S256 and scopes before registration", async () => {
-    let post = await setup("policy", { ...origins, ...encryption })
+    let post = await setup("policy")
     const probe = { ...connection, authMode: "none" }
-    await post("/discover", probe, 400)
+    const review = await post("/discover", probe)
+    assert.deepEqual(review, { confirmOrigin: issuer, oauthOrigins: [], connection })
     assert.deepEqual(remote.paths, ["/mcp", "/meta"])
+    await api("mcp/discover", { ...connection, oauthOrigins: [issuer] }, 403)
+    for (const invalid of [
+      "http://external.example.com",
+      "https://localhost",
+      "https://api.internal",
+      "https://127.0.0.1",
+      `${issuer}/token`,
+    ])
+      await post("/discover", { ...connection, oauthOrigins: [invalid] }, 400)
+    assert.equal(remote.paths.length, 2)
+    remote.issuer = "https://auth.local"
+    await post("/discover", probe, 400)
+    assert.deepEqual(remote.paths.slice(2), ["/mcp", "/meta"])
+    remote.issuer = issuer
+    const consent = { ...connection, login: true, oauthOrigins: [issuer] }
+    const confirmed = await post("/discover", consent)
+    assert.deepEqual(confirmed.oauth.oauthOrigins, [issuer])
+    const external = "https://tokens.example.com"
+    remote.override = { token_endpoint: `${external}/token` }
+    assert.deepEqual(await post("/discover", consent), {
+      confirmOrigin: external,
+      oauthOrigins: [issuer],
+      connection,
+    })
+    const next = await post("/discover", { ...consent, oauthOrigins: [issuer, external] })
+    assert.deepEqual(next.oauth.oauthOrigins, [issuer, external])
+    await post(
+      "/oauth/start",
+      { ...connection, oauthOrigins: [issuer], fingerprint: next.oauth.fingerprint },
+      400,
+    )
+    assert.equal(remote.registrations.length, 0)
+    remote.override = undefined
     remote.issuer = docs
     remote.fallback = true
     const { oauth } = await post("/discover", probe)
@@ -289,9 +328,32 @@ export function registerMcpOAuthTests({
     remote.resource = `${docs}/other`
     await post("/discover", probe, 502)
     assert.equal(remote.registrations.length, 0)
-    post = await setup("nokey", origins)
+    post = await setup("nokey", {})
     await post("/oauth/start", begin, 409)
     assert.deepEqual(remote.paths, [])
+  })
+
+  test("MCP OAuth: do not contact external metadata hosts until explicitly confirmed for that connection", async () => {
+    const post = await setup("metadata")
+    remote.metadataHost = issuer
+    const { confirmOrigin } = await post("/discover", connection)
+    assert.equal(confirmOrigin, issuer)
+    assert.deepEqual(remote.paths, ["/mcp"])
+    const { oauth } = await post("/discover", {
+      ...connection,
+      oauthOrigins: [issuer, "https://unused.example.com"],
+    })
+    assert.deepEqual(oauth.oauthOrigins, [issuer])
+    assert.deepEqual(remote.paths.slice(1), [
+      "/mcp",
+      "/meta",
+      "/.well-known/oauth-authorization-server",
+    ])
+    remote.paths = []
+    const other = await post("/discover", { ...connection, id: "other" })
+    assert.equal(other.confirmOrigin, issuer)
+    assert.deepEqual(remote.paths, ["/mcp"])
+    assert.equal(remote.registrations.length, 0)
   })
 
   test("MCP OAuth: session-bound callback and encrypted draft survive restart, only save publishes tools", async () => {
@@ -430,14 +492,13 @@ export function registerMcpOAuthTests({
     assert.equal(remote.registrations.length, 1)
   })
 
-  test("MCP OAuth: loss of the key or OAuth origin never falls back to anonymous access", async () => {
+  test("MCP OAuth: loss of the encryption key never falls back to anonymous access", async () => {
     const post = await setup("policy-change")
     const saved = await connect(post)
     const before = remote.paths.length
     for (const [bindings, status] of [
-      [origins, 409],
-      [{ ...env, ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } }, 409],
-      [{ ...encryption, ...origins }, 400],
+      [{}, 409],
+      [{ ENCRYPTION_KEY: { type: "text", value: "cd".repeat(32) } }, 409],
     ]) {
       await restart(state, bindings)
       await post("/discover", { ...connection, revision: saved.revision }, status)
@@ -450,15 +511,16 @@ export function registerMcpOAuthTests({
 
   test("MCP OAuth: unavailable or rejected DCR supports pre-registration without revealing the client secret", async () => {
     const post = await setup("manual")
-    const { oauth } = await post("/discover", connection)
-    const attempt = { ...connection, fingerprint: oauth.fingerprint }
+    const approved = { ...connection, oauthOrigins: [issuer] }
+    const { oauth } = await post("/discover", approved)
+    const attempt = { ...approved, fingerprint: oauth.fingerprint }
     remote.refuse = true
     assert.equal((await post("/oauth/start", attempt, 409)).error, "registration")
     remote.refuse = false
     remote.wrongCallback = true
     await post("/oauth/start", attempt, 409)
     remote.manual = true
-    const info = (await post("/discover", connection)).oauth
+    const info = (await post("/discover", approved)).oauth
     assert.equal(info.registration, "manual")
     await post("/oauth/start", { ...attempt, fingerprint: info.fingerprint }, 409)
     remote.client = true
@@ -470,6 +532,46 @@ export function registerMcpOAuthTests({
     await connect(post, saved.revision)
     assert.equal(remote.registrations.length, 2)
     assert.notEqual((await server()).revision, saved.revision)
+  })
+
+  test("MCP OAuth: form-encode reserved Basic credentials on exchange and refresh", async () => {
+    const post = await setup("client-encoding")
+    remote.manual = true
+    remote.client = true
+    remote.basic = "manual%3Aid+%2B:mock-mcp-%2B%3A+%26%25%C3%A9"
+    const saved = await connect(post, undefined, {
+      clientId: "manual:id +",
+      clientSecret: "mock-mcp-+: &%é",
+    })
+    remote.expired = `Bearer ${token(1)}`
+    const { tools } = await post("/discover", { ...connection, revision: saved.revision })
+    assert.equal(tools.length, 1)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+  })
+
+  test("MCP OAuth: expiry during the save probe cannot replace a working grant", async () => {
+    const post = await setup("expired-on-save")
+    const saved = await connect(post)
+    remote.omitRefresh = true
+    remote.lifetime = 60
+    const draft = await post("/oauth/finish", await start(post, saved.revision))
+    const tested = await post("/discover", draft)
+    remote.holdList = true
+    let saving
+    await duringScript(
+      () => {
+        saving = post("", { ...tested.connection, action: "save", enabled: true }, 502)
+      },
+      async () => {
+        await advance(65)
+      },
+    )
+    await saving
+    remote.holdList = false
+    assert.deepEqual(await server(), saved)
+    await post("/discover", { ...connection, revision: saved.revision })
+    assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(1)}`)
+    assert.equal(remote.calls, 0)
   })
 
   test("MCP OAuth: replace a rejected manual client without disconnecting the server", async () => {
@@ -617,6 +719,41 @@ export function registerMcpOAuthTests({
     assert.match(await run(762, 725), /Found document/)
     assert.equal(remote.calls, 5)
   })
+
+  test("MCP: listing alone does not produce an operation warning when the model fails", async () => {
+    const post = await setup("list-only")
+    await connect(post)
+    await admin(783, "approve")
+    await send(
+      783,
+      783,
+      scriptPrompt(783, '/* unsupported */ return await tools.mcp_list({server:"docs"})'),
+    )
+    assert.equal((await delivered(783, 783)).text, "目前無法取得回覆，請稍後再試。")
+    assert.equal(remote.calls, 0)
+  })
+
+  for (const [name, code, update] of [
+    ["model error", `/* unsupported */ ${operation}`, 781],
+    [
+      "turn limit",
+      `/* repeat */ const n=(load('round')??0)+1;store('round',n);if(n===6){${operation}}`,
+      782,
+    ],
+  ]) {
+    test(`MCP: unanswered dispatch after ${name} never suggests repeating the operation`, async () => {
+      const post = await setup(`unanswered-${update}`)
+      await connect(post)
+      const chat = update
+      await admin(chat, "approve")
+      if (update === 781) rejectDelivery()
+      await send(chat, update, scriptPrompt(update, code))
+      const { text } = await delivered(chat, update)
+      assert.equal(remote.calls, 1)
+      assert.match(text, /無法確認操作結果.*檢查外部服務.*勿直接重試/)
+      assert.doesNotMatch(text, /請稍後再試|重新授權|Found document/)
+    })
+  }
 
   for (const status of [401, 403]) {
     test(`MCP OAuth: dispatched ${status} gives one safe Telegram warning without replay`, async () => {

@@ -48,6 +48,7 @@ export class ChatSession extends DurableObject {
       state.count = 0
       const first = this.#first()
       if (first) storage.kv.delete(`mcp-used:${first.id}`)
+      storage.kv.delete("mcp-dispatched")
       storage.sql.exec("DELETE FROM telegram_inbox")
       storage.sql.exec("INSERT INTO telegram_inbox (payload) VALUES (NULL)")
     } else if (action === "message") {
@@ -82,6 +83,7 @@ export class ChatSession extends DurableObject {
       console.error("Telegram reply failed after retries")
     }
     this.ctx.storage.kv.delete(`mcp-used:${job.id}`)
+    this.ctx.storage.kv.delete("mcp-dispatched")
     this.ctx.storage.sql.exec("DELETE FROM telegram_inbox WHERE id = ?", job.id)
     // A fast reset can finish in the alarm's own millisecond. Reusing
     // that timestamp can coalesce the next wake with the current one.
@@ -134,6 +136,15 @@ export class ChatSession extends DurableObject {
     } else if (!(await access.allowed(target.chatId, input.model.grant ?? 0)) || !current()) {
       return
     }
-    if (!stale) await deliver(token, target, answer || "目前無法取得回覆，請稍後再試。")
+    if (stale) return
+    if (answer?.trim()) return deliver(token, target, answer)
+    const dispatched = this.ctx.storage.kv.get<number>("mcp-dispatched") === updateId
+    return deliver(
+      token,
+      target,
+      dispatched
+        ? "無法確認操作結果。請先檢查外部服務，勿直接重試。"
+        : "目前無法取得回覆，請稍後再試。",
+    )
   }
 }

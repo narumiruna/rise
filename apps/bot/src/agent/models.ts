@@ -9,15 +9,13 @@ import {
 import { builtinProviders, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all"
 import { CLOUDFLARE_WORKERS_AI_MODELS } from "@earendil-works/pi-ai/providers/cloudflare-workers-ai.models"
 import type { AgentModel, AgentProvider } from "@narumitw/rise-contracts"
-import { approvedEndpoint, approvedOrigins, customModel, customStream } from "./custom"
+import { validEndpoint } from "@narumitw/rise-contracts/endpoints"
+import { customModel, customStream } from "./custom"
 
 export type ModelEnv = Env & {
   ENCRYPTION_KEY?: string
   OPENAI_API_KEY?: string
   ANTHROPIC_API_KEY?: string
-  CUSTOM_PROVIDER_ORIGINS?: string
-  MCP_SERVER_ORIGINS?: string
-  MCP_OAUTH_ORIGINS?: string
 }
 
 export type Snapshot = AgentModel & {
@@ -181,11 +179,7 @@ export function agentModels(env: ModelEnv) {
           api: workersAI(env.AI),
         }),
       )
-    } else if (
-      endpoint &&
-      approvedEndpoint(endpoint, approvedOrigins(env.CUSTOM_PROVIDER_ORIGINS)) &&
-      !builtins.has(id)
-    ) {
+    } else if (endpoint && validEndpoint(endpoint, "provider") && !builtins.has(id)) {
       models.setProvider(
         createProvider({
           id,

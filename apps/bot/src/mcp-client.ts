@@ -23,6 +23,12 @@ export class McpOutcomeUnknown extends Error {}
 export class McpCatalogLimit extends Error {}
 const maxRequests = 8
 
+type Attempt = {
+  live(): boolean
+  markDispatched(): void
+  abortSignal?: AbortSignal
+}
+
 function describe({ name, description, annotations }: Tool): McpTool {
   const { readOnlyHint: read, destructiveHint: destructive } = annotations ?? {}
   const hint =
@@ -42,9 +48,9 @@ async function connected<T>(
   permitted: () => Promise<boolean>,
   run: (client: McpClient, tools: Tool[], signal: AbortSignal) => Promise<T>,
   recover?: McpRecover,
-  live?: () => boolean,
-  abort?: AbortSignal,
+  attempt?: Attempt,
 ) {
+  const abort = attempt?.abortSignal
   const timeout = AbortSignal.timeout(7000)
   const signal = abort ? AbortSignal.any([timeout, abort]) : timeout
   const client = new McpClient({ name: "rise", version: "1", requestTimeoutMs: 7000 })
@@ -72,9 +78,11 @@ async function connected<T>(
         signal.throwIfAborted()
         const headers = new Headers(init?.headers)
         if (token) headers.set("Authorization", `Bearer ${token}`)
-        if (live && !live()) throw new Error("Script ended")
+        if (attempt && !attempt.live()) throw new Error("Script ended")
         if (method === "tools/call") {
           if (called) throw new McpOutcomeUnknown()
+          // Persist before fetch so an interrupted response cannot imply safe retry.
+          attempt?.markDispatched()
           called = true
         }
         const response = await fetch(url, {
@@ -154,8 +162,7 @@ export function runMcp(
   permitted: () => Promise<boolean>,
   call: { name: string; arguments?: Record<string, unknown> } | undefined,
   recover: McpRecover,
-  live: () => boolean,
-  abort?: AbortSignal,
+  attempt: Attempt,
 ) {
   return connected(
     target,
@@ -168,10 +175,10 @@ export function runMcp(
       if (!tools.some((tool) => tool.name === call.name)) throw new Error("Tool not available")
       const result = await client.callTool(call.name, call.arguments ?? {}, { signal })
       if (result.isError) throw new Error("MCP tool failed")
-      const text = result.content
-        .filter((block) => block.type === "text")
-        .map((block) => block.text)
-        .join("\n")
+      const blocks = result.content.filter((block) => block.type === "text")
+      if (blocks.some((block) => typeof block.text !== "string"))
+        throw new Error("Invalid MCP text")
+      const text = blocks.map((block) => block.text).join("\n")
       if (text) return text
       if (result.structuredContent !== undefined) return JSON.stringify(result.structuredContent)
       if (result.content.some((block) => block.type !== "text"))
@@ -179,7 +186,6 @@ export function runMcp(
       return ""
     },
     recover,
-    live,
-    abort,
+    attempt,
   )
 }

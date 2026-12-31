@@ -5,7 +5,7 @@ import type {
   McpSettings,
   McpTool,
 } from "@narumitw/rise-contracts"
-import { Link2Icon, LockClosedIcon, PlusIcon } from "@radix-ui/react-icons"
+import { Link2Icon, PlusIcon } from "@radix-ui/react-icons"
 import { Badge, Button, Heading, Switch } from "@radix-ui/themes"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useIntl } from "react-intl"
@@ -99,16 +99,14 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
             setError("mcp.expired")
             return
           }
-          const { id, endpoint, revision } = result.connection
+          const { id, revision } = result.connection
           const server = settings.servers.find((s) => s.id === id)
           if (server?.revision !== revision) {
             discard()
             setError("mcp.conflict")
             return
           }
-          const restored = { id, endpoint, draft }
-          if ("oauth" in result) edit({ server, restored, oauth: result.oauth })
-          else edit({ server, restored: { ...restored, tools: result.tools } })
+          edit({ server, discovery: result })
         },
         (message) => {
           if (message === "mcp.expired" || message === "mcp.conflict") discard()
@@ -189,7 +187,7 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
         const fresh = current.servers.find((s) => s.id === id)
         if (fresh?.revision !== revision) return setError("mcp.conflict")
         if (result instanceof Response) throw result
-        if ("oauth" in result) return edit({ server: fresh, oauth: result.oauth })
+        if (!("tools" in result)) return edit({ server: fresh, discovery: result })
         if (enable) setToggle({ server: fresh, tools: result.tools })
         else {
           setNotice({ id: "mcp.tested", values: { id, count: result.tools.length } })
@@ -231,7 +229,6 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
     )
   }
 
-  const blocked = !settings?.origins.length
   const servers = settings?.servers ?? []
   const target = servers.find((s) => s.id === targetId)
   const full = servers.length >= 8
@@ -251,7 +248,7 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
           <p>{t("mcp.summary")}</p>
           {full && <small>{t("mcp.full")}</small>}
         </div>
-        {!!servers.length && !blocked && add}
+        {!!servers.length && add}
       </header>
       {error && (
         <Failure
@@ -295,12 +292,14 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
           )}
         </div>
       )}
-      {settings && (blocked || !servers.length) && (
+      {settings && !servers.length && (
         <section className="mcp-panel mcp-empty">
-          <span className="mcp-symbol">{blocked ? <LockClosedIcon /> : <Link2Icon />}</span>
-          <Heading as="h2">{t(blocked ? "mcp.blocked" : "mcp.empty")}</Heading>
-          <p>{t(blocked ? "mcp.noOrigins" : "mcp.emptyHint")}</p>
-          {!blocked && add}
+          <span className="mcp-symbol">
+            <Link2Icon aria-hidden />
+          </span>
+          <Heading as="h2">{t("mcp.empty")}</Heading>
+          <p>{t("mcp.emptyHint")}</p>
+          {add}
         </section>
       )}
       {!!servers.length && (
@@ -373,15 +372,10 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
           })}
         </section>
       )}
-      {settings && !blocked && (
+      {settings && (
         <details className="mcp-policy">
           <summary>{t("mcp.policy")}</summary>
           <p>{t("mcp.policyHint")}</p>
-          <div className="mcp-actions">
-            {settings.origins.map((origin) => (
-              <code key={origin}>{origin}</code>
-            ))}
-          </div>
         </details>
       )}
       {toggle && (

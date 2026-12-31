@@ -66,14 +66,9 @@ export class McpLogin {
   constructor(
     private readonly kv: SyncKvStorage,
     private readonly box: SecretBox,
-    private readonly approved: string[],
   ) {
     this.#flows = kv.get<Flow[]>(flowsKey) ?? []
     this.prune()
-  }
-
-  #origins(endpoint: string) {
-    return [new URL(endpoint).origin, ...this.approved]
   }
 
   prune() {
@@ -133,6 +128,7 @@ export class McpLogin {
     admin: AdminRequest,
     current: () => boolean,
     prior?: Grant,
+    confirmed: string[] = [],
     challenge?: McpChallenge,
   ) {
     const { endpoint } = server
@@ -144,22 +140,22 @@ export class McpLogin {
         challenge = error
       }
     }
+    const saved = prior && this.kv.get<Record>(prior.slot)
+    const client =
+      prior && saved
+        ? await this.#open<Credentials>(server, prior, saved.sealed, "grant")
+        : undefined
     const info = await discoverIssuer(
       endpoint,
       admin.origin,
       challenge?.header ?? "",
-      this.#origins(endpoint),
+      [new URL(endpoint).origin, ...(client?.oauthOrigins ?? []), ...confirmed],
       current,
     ).catch((error) => {
       if (error instanceof McpFailure || error?.name === "TimeoutError") throw error
       throw new McpFailure("authentication", 502)
     })
-    const saved = prior && this.kv.get<Record>(prior.slot)
     if (saved?.clientRejected) return proposal(info)
-    const client =
-      prior && saved
-        ? await this.#open<Credentials>(server, prior, saved.sealed, "grant")
-        : undefined
     const flow = this.#flows.find((f) => f.id === server.id && f.endpoint === endpoint)
     const reuse =
       flow?.publicRegistration &&
@@ -182,14 +178,9 @@ export class McpLogin {
     this.#starting.add(id)
     try {
       const live = () => current() && previous === this.#flows.find((f) => f.id === id)
-      const plan = await this.inspect(input, admin, live, prior)
+      const plan = await this.inspect(input, admin, live, prior, input.oauthOrigins)
       check(live())
-      const { pending, state, authorizationUrl } = await beginLogin(
-        input,
-        plan,
-        this.#origins(endpoint),
-        live,
-      )
+      const { pending, state, authorizationUrl } = await beginLogin(input, plan, live)
       const grant = {
         slot: `mcp-grant:${crypto.randomUUID()}`,
         issuer: pending.metadata.issuer,
@@ -244,13 +235,7 @@ export class McpLogin {
       check(record, "expired")
       const pending = await this.#open<Pending>(flow, grant, record.sealed, "pending")
       check(pending.redirectUrl === admin.origin + data.path, "expired")
-      const credentials = await finishLogin(
-        pending,
-        data.code,
-        data.iss,
-        this.#origins(flow.endpoint),
-        current,
-      )
+      const credentials = await finishLogin(pending, data.code, data.iss, current)
       const next = await this.#seal(flow, grant, credentials)
       check(current(), "expired")
       delete flow.cancel
@@ -300,8 +285,7 @@ export class McpLogin {
     const record = this.kv.get<Record>(slot)
     check(record && !record.reconnect, "authentication", 502)
     const credentials = await this.#open<Credentials>(server, grant, record.sealed, "grant")
-    const origins = this.#origins(server.endpoint)
-    validateIssuer(credentials, origins)
+    validateIssuer(credentials)
     check(allowed())
     if (this.kv.get<Record>(slot)?.version !== record.version)
       return this.token(server, grant, allowed, rejected, retry, requestedScope)
@@ -313,7 +297,7 @@ export class McpLogin {
     const update = async () => {
       try {
         check(retry && refresh, "authentication", 502)
-        const next = await refreshLogin(credentials, origins, allowed)
+        const next = await refreshLogin(credentials, allowed)
         const replacement = await this.#seal(server, grant, next)
         // A disable keeps this slot, so persist a rotated token even if the
         // waiting turn was cancelled. Removal and replacement delete it.

@@ -93,11 +93,6 @@ export function registerProviderTests({
   const env = {
     ...encryption,
     OPENAI_API_KEY: { type: "text", value: "mock-openai" },
-    CUSTOM_PROVIDER_ORIGINS: {
-      type: "text",
-      value:
-        "https://one.example.com,https://two.example.com,https://127.0.0.1,https://dev.local,https://user@one.example.com",
-    },
   }
   async function restart(state, bindings = env) {
     await stop()
@@ -218,7 +213,7 @@ export function registerProviderTests({
     await save(custom)
     await connect("private-studio-key")
     await connect("private-other-key", "openai")
-    await restart(state, { CUSTOM_PROVIDER_ORIGINS: env.CUSTOM_PROVIDER_ORIGINS })
+    await restart(state, {})
     const missingKey = await api("")
     assert.deepEqual(
       missingKey.providers
@@ -262,23 +257,35 @@ export function registerProviderTests({
     }
   })
 
-  test("Custom provider validation and bounded discovery reject unapproved destinations, redirects and stale results", async () => {
+  test("Custom providers accept public HTTPS endpoints and reject unsafe URLs, redirects and stale discovery", async () => {
     await restart("custom")
     const before = upstream.length
-    assert.deepEqual((await api("")).customOrigins, [
-      "https://one.example.com",
-      "https://two.example.com",
-    ])
+    assert.equal("customOrigins" in (await api("")), false)
     for (const endpoint of [
       "http://one.example.com",
-      "https://not-approved.example.com",
       "https://one.example.com@evil.example.com",
       "https://user@one.example.com",
-      "https://one.example.com/?secret=key",
+      "https://one.example.com/v1?secret=key",
+      "https://one.example.com/v1#section",
+      "https://one.example.com/v1/",
       "https://one.example.com/a/../b",
+      "https://one.example.com/a/%2e%2e/b",
       "https://127.0.0.1",
-      "https://dev.local",
+      "https://192.168.1.1",
+      "https://192.0.2.1",
       "https://[::1]",
+      "https://localhost",
+      "https://dev.test",
+      "https://dev.invalid",
+      "https://dev.example",
+      "https://dev.localhost",
+      "https://dev.internal",
+      "https://dev.lan",
+      "https://dev.arpa",
+      "https://dev.home",
+      "https://dev.local",
+      "https://dev.onion",
+      "https://one.example.com:443",
       "https://one.example.com:8800",
     ]) {
       await save({ ...custom, endpoint }, 400)
@@ -295,19 +302,23 @@ export function registerProviderTests({
     for (discovery of ["many", "large", "echo", "redirect"]) await discover(502)
     assert.equal(upstream.length, before + 5)
     assert.deepEqual((await api("")).allowed, [gemma])
+    const endpoint = "https://other.example.com/v1"
     discovery = "slow"
     await whileHeld(
       () => discover(409),
-      () => save({ ...custom, endpoint: "https://two.example.com/v1" }),
+      () => save({ ...custom, endpoint }),
     )
     discovery = "normal"
     assert.equal((await check(custom.id)).configured, false)
     await restart("custom", encryption)
-    assert.equal(
-      (await api("")).providers.find((p) => p.id === custom.id).unavailable,
-      "The administrator has not approved this endpoint’s origin.",
-    )
+    await connect("private-studio-key", custom.id, 409)
+    await connect("private-other-key", custom.id, 200, endpoint)
+    const result = await api("/providers/discover", { id: custom.id, endpoint })
+    assert.deepEqual(result.modelIds, ["sample", "studio/next"])
+    assert.deepEqual(upstream.at(-1), { hostname: "other.example.com", pathname: "/v1/models" })
     await action({ action: "remove", id: custom.id })
+    await restart("custom", encryption)
+    assert.ok(!(await api("")).providers.some((p) => p.id === custom.id))
   })
 
   test("Workspace: A → B → A isolates files and store across providers, revisions and endpoints", async () => {

@@ -10,6 +10,7 @@ import type { WorkspaceJob } from "./workspace"
 
 export type McpJob = WorkspaceJob & {
   script?: { taskId: number; live(): boolean }
+  markDispatched(): void
   authorizeMcp(server: string): Promise<McpTarget | undefined>
   recoverMcp(server: string, ...args: Parameters<McpRecover>): ReturnType<McpRecover>
 }
@@ -64,8 +65,7 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
             permitted,
             call,
             (...args) => job.recoverMcp(input.server, ...args),
-            live,
-            abortSignal,
+            { live, markDispatched: job.markDispatched, abortSignal },
           )
           if (!(await permitted())) throw new Error()
           if (new TextEncoder().encode(text).byteLength > maxBytes)

@@ -45,7 +45,6 @@ export type AgentSettings = AgentPolicy & {
   codex: CodexStatus
   login: ProviderLogin | null
   encryptionAvailable: boolean
-  customOrigins: string[]
 }
 export type ProviderAction =
   | { action: "save"; provider: CustomProvider }
@@ -69,7 +68,6 @@ export type McpServer = {
 }
 
 export type McpSettings = {
-  origins: string[]
   encryptionAvailable: boolean
   servers: McpServer[]
 }
@@ -91,6 +89,7 @@ export type McpTool = {
 
 export type McpOAuthInfo = {
   issuer: string
+  oauthOrigins: string[]
   redirectUrl: string
   scope: string
   registration: "registered" | "dynamic" | "manual"
@@ -100,10 +99,12 @@ export type McpOAuthInfo = {
 export type McpDiscovery =
   | { tools: McpTool[]; connection: McpConnection }
   | { oauth: McpOAuthInfo; connection?: McpConnection }
+  | { confirmOrigin: string; oauthOrigins: string[]; connection: McpConnection }
 
 export type McpOAuthRedirect = { authorizationUrl: string; cancel: string }
 
 export type McpOAuthStart = McpConnection & {
+  oauthOrigins?: string[]
   fingerprint: string
   clientId?: string
   clientSecret?: string
