@@ -2,6 +2,7 @@ import { type Checkout, type CloneRequest, check, checkout } from "./git-client"
 import type { GitScope } from "./git-tools"
 import { directoryFor, type Repositories, stage } from "./repositories"
 
+export const gitCancelled = "Git 設定已變更，這次複製已取消，未建立工作目錄。"
 const key = "git-job"
 type Job = { id: number; request: CloneRequest; analysis?: boolean } & (
   | { phase: "reserved"; taskId: number; callId: string }
@@ -32,7 +33,13 @@ export class GitJobs {
     this.storage.kv.delete(key)
   }
 
-  scope(id: number, text: string, current: () => boolean, analysis?: string): GitScope {
+  scope(
+    id: number,
+    text: string,
+    current: () => boolean,
+    permitted: () => Promise<boolean>,
+    analysis?: string,
+  ): GitScope {
     const pending = (taskId: number) => {
       const job = this.get()
       if (job?.id === id && job.phase === "reserved" && job.taskId === taskId) return job
@@ -46,6 +53,8 @@ export class GitJobs {
     return {
       text,
       analysis,
+      permitted,
+      active: () => this.get()?.id === id,
       inspected: () => Boolean(published()?.inspected),
       recordInspection: () => {
         const job = published()
@@ -94,6 +103,8 @@ export class GitJobs {
       return text
     }
     if (job.phase === "reply") return job.text
+    const cancelled = () => save(gitCancelled)
+    if (job.phase !== "published" && !(await permitted())) return cancelled()
     // A reboot before host confirmation leaves no authority to run the
     // clone. Do not resubmit a writable script to reconstruct that decision.
     if (job.phase === "reserved") return save("Git clone 在確認前中斷，沒有建立工作目錄。")
@@ -110,12 +121,13 @@ export class GitJobs {
           permitted,
           capacity: this.repos.available(directory, request.dir),
         })
-        if (!(await permitted()) || !current()) return
+        if (!(await permitted()) || !current()) return cancelled()
         signal.throwIfAborted()
         job = { ...job, phase: "published", repo }
         const published = job
         this.repos.publish(id, directory, repo, () => this.storage.kv.put(key, published))
       } catch {
+        if (!(await permitted())) return cancelled()
         return save("Git clone 未完成。請確認公開 GitHub 網址、目錄和容量限制。")
       } finally {
         this.#active.abort()
@@ -127,8 +139,10 @@ export class GitJobs {
     const result = `已複製到 ${dir}（${branch}，${head.slice(0, 8)}）。`
     if (job.analysis === undefined) return save(`${result}\n無法確認後續要求，未進行分析。`)
     if (!job.analysis) return save(result)
-    if (!(await permitted()) || !current()) return
+    const skipped = () => save(`${result}\nGit 設定已變更，未完成分析。`)
+    if (!(await permitted()) || !current()) return skipped()
     const answer = await analyze(dir).catch(() => undefined)
+    if (!(await permitted()) || !current()) return skipped()
     return save(`${result}\n${answer?.trim() || "未能完成分析。"}`)
   }
 }

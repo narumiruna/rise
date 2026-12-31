@@ -8,6 +8,7 @@ import {
 import { Button, Text } from "@radix-ui/themes"
 import { useEffect, useRef, useState } from "react"
 import { BrandIcon } from "./brand-icon"
+import { GitIcon } from "./git-icon"
 import { useMessage, usePageTitle } from "./i18n"
 import { LanguageSelect } from "./i18n/language-select"
 import { ShieldIcon } from "./security-icons"
@@ -18,6 +19,7 @@ const pages = [
   { id: "Chats", titleId: "nav.chats", icon: ChatBubbleIcon },
   { id: "Model Providers", titleId: "nav.models", icon: CubeIcon },
   { id: "MCP Servers", titleId: "nav.mcp", icon: Link2Icon },
+  { id: "Git Settings", titleId: "nav.git", icon: GitIcon },
   securityPage,
 ] as const
 

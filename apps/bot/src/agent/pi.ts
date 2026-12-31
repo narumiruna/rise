@@ -121,7 +121,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env, repos: Reposi
         existing.tools[0]?.name !== desired.tools[0]?.name
       )
         await root.configure(desired, context)
-      prepare(chatId, snapshot, isCurrent, permitted)
+      prepare(chatId, snapshot, isCurrent, permitted, git?.active)
       if (changed || current?.modelId !== modelId || previousLevel !== thinkingLevel) {
         await root.configure({ model: { provider, modelId }, thinkingLevel }, context)
       }

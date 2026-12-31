@@ -115,7 +115,7 @@ export function sessionTools(ctx: DurableObjectState, env: Env, repos: Repositor
   const codemode: ToolRegistration = {
     ...original,
     description:
-      "Run the body of an async JavaScript function in a sandbox. Use return await api('read', 'grep') for tool signatures. Call await tools.<name>(args) in /workspace. Read larger text in pages; write and edit up to 32 KiB. Use api() to inspect available Git tools. Return a value or use text() for text output only. Use store(key, value) and load(key) for small JSON values. No direct network, shell, Node.js or browser APIs. Up to 24 calls, 10 seconds and 2048 output tokens per script.",
+      "Run the body of an async JavaScript function in a sandbox. Use return await api('read', 'grep') for tool signatures. Call await tools.<name>(args) in /workspace. Read larger text in pages; write and edit up to 32 KiB. Use api() to inspect available tools. Return a value or use text() for text output only. Use store(key, value) and load(key) for small JSON values. No direct network, shell, Node.js or browser APIs. Up to 24 calls, 10 seconds and 2048 output tokens per script.",
     outputLimits: { maxBytes: 16 * 1024 },
     executionMode: "sequential",
     async execute(args, api, context) {
@@ -151,8 +151,9 @@ export function sessionTools(ctx: DurableObjectState, env: Env, repos: Repositor
           api,
           context,
         )
-        const reserved = job.git?.reservation(api.taskId)
-        if (reserved && result.kind === undefined) {
+        const git = job.git
+        const reserved = git?.reservation(api.taskId)
+        if (git && reserved && result.kind === undefined) {
           const details = result.details as CodemodeToolDetails | undefined
           const success =
             !result.isError &&
@@ -162,12 +163,11 @@ export function sessionTools(ctx: DurableObjectState, env: Env, repos: Repositor
                 call.status === "ok" &&
                 reserved === `${api.callId}/c${call.id}`,
             ) === true
-          if (success) {
-            if (!(await job.permitted()) || current !== job || job.script !== script)
-              throw new Error("Access denied")
-            context.abortSignal?.throwIfAborted()
-          }
-          job.git?.finishScript(api.taskId, success)
+          // Keep a cancelled reservation for the alarm to settle, not the model.
+          if (!(await git.permitted()) || current !== job || job.script !== script)
+            throw new Error("Access denied")
+          context.abortSignal?.throwIfAborted()
+          git.finishScript(api.taskId, success)
         }
         return result
       } finally {

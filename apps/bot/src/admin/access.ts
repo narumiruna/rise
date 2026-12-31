@@ -5,6 +5,7 @@ import type {
   AgentPolicy,
   Change,
   Chat,
+  GitSettings,
   ProviderAction,
 } from "@narumitw/rise-contracts"
 import type { ModelEnv, Snapshot } from "../agent/models"
@@ -14,6 +15,17 @@ import { Providers } from "./providers"
 import { admin } from "./routes"
 import { AdminSessions } from "./sessions"
 import { withAdmin } from "./sign-in"
+
+function validGitSettings(value: unknown): value is GitSettings {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const { enabled, revision } = value as GitSettings
+  return (
+    Object.keys(value).length === 2 &&
+    typeof enabled === "boolean" &&
+    Number.isSafeInteger(revision) &&
+    revision >= 0
+  )
+}
 
 export class ChatAccess extends DurableObject {
   #providers: Providers
@@ -73,6 +85,32 @@ export class ChatAccess extends DurableObject {
     return { configured: await this.#providers.check(id) }
   }
 
+  gitSettings(): GitSettings | undefined {
+    let value: unknown
+    try {
+      value = this.ctx.storage.kv.get("git-settings")
+    } catch {
+      // Fail closed for Git without withholding ordinary messages.
+      return
+    }
+    if (value === undefined) return { enabled: true, revision: 0 }
+    if (validGitSettings(value) && value.enabled === (value.revision % 2 === 0)) return value
+  }
+
+  updateGit(input: unknown) {
+    if (!validGitSettings(input)) return 400
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.gitSettings()
+      if (!current) return 503
+      if (input.revision !== current.revision) return 409
+      if (input.enabled === current.enabled) return current
+      if (current.revision === Number.MAX_SAFE_INTEGER) return 503
+      const next = { enabled: input.enabled, revision: current.revision + 1 }
+      this.ctx.storage.kv.put("git-settings", next)
+      return next
+    })
+  }
+
   #grant(id: number) {
     return this.ctx.storage.kv.get<number>(`chat-grant:${id}`) ?? 0
   }
@@ -80,7 +118,13 @@ export class ChatAccess extends DurableObject {
   modelForChat(id: number) {
     if (!this.allowed(id)) return null
     const mcp = this.#mcp.snapshot()
-    return { ...this.#providers.snapshot(), grant: this.#grant(id), ...(mcp.length && { mcp }) }
+    const git = this.gitSettings()
+    return {
+      ...this.#providers.snapshot(),
+      grant: this.#grant(id),
+      ...(mcp.length && { mcp }),
+      ...(git?.enabled && { gitRevision: git.revision }),
+    }
   }
 
   jobStatus(id: number, job: Snapshot, servers: string[]) {
@@ -91,8 +135,16 @@ export class ChatAccess extends DurableObject {
     return states.includes("reconnect") ? "reconnect" : "ready"
   }
 
-  permitted(id: number, job: Snapshot, servers: string[] = []) {
-    return this.jobStatus(id, job, servers) === "ready"
+  permitted(id: number, job: Snapshot, servers: string[] = [], requireGit = false) {
+    if (this.jobStatus(id, job, servers) !== "ready") return false
+    if (!requireGit) return true
+    const git = this.gitSettings()
+    // Only inbox entries carrying the original Git capability can use revision zero.
+    return (
+      job.grant !== undefined &&
+      git?.enabled === true &&
+      git.revision === (job.gitRevision === undefined ? 0 : job.gitRevision)
+    )
   }
 
   async authorizeMcp(id: number, job: Snapshot, server: string) {
@@ -121,10 +173,10 @@ export class ChatAccess extends DurableObject {
     return !consent && allowed() ? token : undefined
   }
 
-  async authorize(id: number, job: Snapshot) {
-    if (!this.permitted(id, job)) return
+  async authorize(id: number, job: Snapshot, requireGit = false) {
+    if (!this.permitted(id, job, [], requireGit)) return
     const auth = await this.#providers.auth.resolve(job.provider, job.endpoint)
-    return this.permitted(id, job) ? auth : undefined
+    return this.permitted(id, job, [], requireGit) ? auth : undefined
   }
 
   allowed(id: number, grant?: number) {

@@ -9,6 +9,13 @@ export async function admin(request: Request, access: ChatAccess, body: unknown)
     if (path === "/api/agent/codex" && ["GET", "POST", "DELETE"].includes(method))
       return json(await access.codex(method))
     if (path === "/api/agent/login" && method === "GET") return json(access.login())
+    if (path === "/api/agent/git" && (method === "GET" || method === "PUT")) {
+      const result = method === "GET" ? (access.gitSettings() ?? 503) : access.updateGit(body)
+      if (result === 400) return json({ error: "Invalid Git settings" }, 400)
+      if (result === 409) return json({ error: "Git settings changed" }, 409)
+      if (result === 503) return json({ error: "Git settings unavailable" }, 503)
+      return json(result)
+    }
     if (path === "/api/agent" && method === "GET") return json(await access.settings())
     if (
       (path === "/api/agent" && method === "PUT") ||

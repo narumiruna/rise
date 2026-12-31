@@ -150,6 +150,7 @@ function output(reply) {
 
 export function registerMcpTests({
   restart,
+  setGit,
   admin,
   api,
   fetch,
@@ -565,6 +566,15 @@ export function registerMcpTests({
     assert.deepEqual((await api("mcp")).servers, [])
     assert.deepEqual(output(await run(chat, 608, inspect)), [])
     assert.equal(remote.log.length, 0)
+  })
+
+  test("Git settings: an in-flight and a subsequent MCP call survive disabling Git", async () => {
+    await setup("mcp-git-disabled", encryption)
+    await admin(chat, "approve")
+    await change(save)
+    await held("tools/call", 6351, `return await ${call("during")}`, () => setGit(false))
+    assert.match((await delivered(chat, 6351)).text, /Page for during/)
+    assert.match(await run(chat, 6352, `return await ${call("after")}`), /Page for after/)
   })
 
   test("Git: changing an MCP dependency invalidates the pending clone, not the next message", async () => {

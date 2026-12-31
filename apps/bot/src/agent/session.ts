@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { deliver, type Target } from "../telegram/delivery"
-import { GitJobs } from "./git-jobs"
+import { GitJobs, gitCancelled } from "./git-jobs"
 import type { Snapshot } from "./models"
 import { destinationOf, openAgent } from "./pi"
 import { Repositories } from "./repositories"
@@ -62,7 +62,13 @@ export class ChatSession extends DurableObject {
       state.count++
       storage.sql.exec(
         "INSERT INTO telegram_inbox (payload) VALUES (?)",
-        JSON.stringify({ ...input, git: true }),
+        JSON.stringify({
+          ...input,
+          git:
+            input.model.gitRevision !== undefined && input.model.grant !== undefined
+              ? true
+              : undefined,
+        }),
       )
     }
     state.recent = [...state.recent.slice(-127), input.updateId]
@@ -119,14 +125,17 @@ export class ChatSession extends DurableObject {
     // Only servers used by this turn can invalidate its answer. Keep the
     // dependency across alarm retries and reboots, without storing credentials.
     const used = new Set(this.ctx.storage.kv.get<string[]>(`mcp-used:${id}`))
-    const permitted = async (server?: string) => {
-      if (!current()) return false
+    const permitted = async (server?: string, requireGit = false) => {
+      if (!current() || (requireGit && input.git !== true)) return false
       if (server && !used.has(server)) {
         used.add(server)
         this.ctx.storage.kv.put(`mcp-used:${id}`, [...used])
       }
-      return (await access.permitted(target.chatId, input.model, [...used])) && current()
+      return (
+        (await access.permitted(target.chatId, input.model, [...used], requireGit)) && current()
+      )
     }
+    const gitAllowed = () => permitted(undefined, true)
     let answer: string | undefined
     let stale = false
     if (await permitted()) {
@@ -134,29 +143,44 @@ export class ChatSession extends DurableObject {
         if (!(await permitted(server))) stale = true
         return !stale
       }
-      const ask = async (analysis?: string) =>
-        (await this.#open()).answer(
+      const ask = async (analysis?: string) => {
+        const agent = await this.#open()
+        const git = (await gitAllowed())
+          ? this.#git.scope(id, text, current, gitAllowed, analysis)
+          : undefined
+        // A cancelled analysis must not become a normal, writable turn.
+        if (analysis && !git) return
+        return agent.answer(
           target.chatId,
           updateId,
           text,
           input.model,
-          guard,
+          analysis ? gitAllowed : guard,
           current,
           async (server, ...args) => {
             if (!current() || !used.has(server)) return
             return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
           },
-          input.git ? this.#git.scope(id, text, current, analysis) : undefined,
+          git,
         )
+      }
       const task = this.#git.get()
-      if (task?.id === id && input.git && task.phase !== "deciding") {
-        answer = await this.#git.resume(task, destinationOf(input.model), current, guard, ask)
+      if (task?.id === id && task.phase !== "deciding") {
+        answer = await this.#git.resume(task, destinationOf(input.model), current, gitAllowed, ask)
       } else {
         answer =
           task?.phase === "deciding"
             ? await (await this.#open()).completedAnswer(updateId)
             : await ask()
         if (current() && this.#git.finishTurn(id, answer)) return "queued"
+        // A model that saw Git before the switch changed can still emit a
+        // queue decision even though the host denied the reservation.
+        if (
+          input.git &&
+          (answer === "GIT_QUEUED" || answer === "GIT_ANALYZE") &&
+          !(await gitAllowed())
+        )
+          answer = gitCancelled
       }
     }
     if (answer || used.size || this.#git.get()?.id === id) {

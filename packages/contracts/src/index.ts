@@ -55,6 +55,8 @@ export type ProviderAction =
 export type Chat = { id: number; paused: boolean }
 export type Change = { id: number; action: "approve" | "pause" | "resume" | "revoke" }
 
+export type GitSettings = { enabled: boolean; revision: number }
+
 export type McpAuthMode = "none" | "bearer" | "oauth"
 export type McpServer = {
   id: string

@@ -67,6 +67,16 @@ export class ChatSession extends Session {
     return this.ctx.storage.sql.exec("SELECT 1 FROM telegram_inbox LIMIT 1").toArray().length === 0
   }
 
+  queuedGit() {
+    return this.ctx.storage.sql
+      .exec("SELECT payload FROM telegram_inbox ORDER BY id")
+      .toArray()
+      .map(({ payload }) => {
+        const input = JSON.parse(payload)
+        return [Object.hasOwn(input, "git"), input.model.gitRevision ?? null]
+      })
+  }
+
   queueLegacy(input) {
     this.ctx.storage.sql.exec(
       "INSERT INTO telegram_inbox (payload) VALUES (?)",

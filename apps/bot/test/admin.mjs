@@ -327,16 +327,83 @@ export function registerAdminTests({
     await c.api("chats")
     await at(week + minute)
     await c.api("chats", undefined, 401)
+    await c.api("agent/git", undefined, 401)
+    await c.api("agent/git", { enabled: false, revision: 0 }, 401, {}, "PUT")
     assert.equal((await c.status()).session, null)
   })
 
   const policy = { current: glm, allowed: [glm], thinkingLevel: "off" }
+  test("Git settings: persistent, independent of model policy, and protected against stale writes", async () => {
+    const state = "admin-git"
+    await restart(state)
+    const a = browser()
+    const b = browser()
+    await a.token()
+    await b.token()
+    const path = "agent/git"
+    const initial = { enabled: true, revision: 0 }
+    const disable = { enabled: false, revision: 0 }
+    const off = { enabled: false, revision: 1 }
+    const help = await send(412, 1, "/start")
+    assert.match(help, /若管理員已啟用內建 Git 工具/)
+    const model = await a.api("agent")
+    assert.deepEqual(await a.api(path), initial)
+    assert.deepEqual(await b.api(path), initial)
+    await a.api(path, disable, 405)
+    await a.api(path, disable, 403, { Origin: "https://other.test" }, "PUT")
+    await b.api(path, disable, 403, { Origin: null }, "PUT")
+    for (const body of [
+      {},
+      [],
+      { enabled: true },
+      { revision: 0 },
+      { ...disable, extra: true },
+      ...["false", null, 1].map((enabled) => ({ enabled, revision: 0 })),
+      ...[-1, 0.5, "0", null, 2 ** 53].map((revision) => ({ enabled: false, revision })),
+    ])
+      await a.api(path, body, 400, {}, "PUT")
+    assert.deepEqual(await a.api(path, initial, 200, {}, "PUT"), initial)
+    const results = await Promise.all(
+      [a, b].map((client) => client.api(path, disable, [200, 409], {}, "PUT")),
+    )
+    assert.deepEqual(results.filter(Boolean), [off])
+    await b.api(path, initial, 409, {}, "PUT")
+    assert.deepEqual(await a.api("agent"), model)
+    await a.api("agent", policy, 200, {}, "PUT")
+    assert.deepEqual(await a.api(path, off, 200, {}, "PUT"), off)
+    await restart(state)
+    assert.deepEqual(await a.api(path), off)
+    assert.equal(await send(412, 2, "/help"), help)
+    const on = { enabled: true, revision: 2 }
+    assert.deepEqual(await browser().api(path, { ...off, enabled: true }, 200, bearer(), "PUT"), on)
+    await b.api(path, off, 409, {}, "PUT")
+    assert.deepEqual(await b.api(path), on)
+    assert.deepEqual((await a.api("agent")).current, glm)
+  })
+
+  test("Git settings: invalid persisted state cannot grant Git access or be overwritten as new", async () => {
+    const state = "admin-invalid-git"
+    await restart(state, encryption, "legacy")
+    const a = browser()
+    await a.token()
+    await a.api("chats", approved)
+    await (await access()).corruptGitSettings()
+    await restart(state)
+    await a.api("agent/git", undefined, 503)
+    await a.api("agent/git", { enabled: true, revision: 0 }, 503, {}, "PUT")
+    const model = await (await access()).modelForChat(approved.id)
+    assert.ok(model)
+    assert.equal(model.gitRevision, undefined)
+  })
+
   async function adminRoutes(client, headers, unauthorized = false) {
     for (const [path, method, body, status = 200] of [
       ["chats", "GET"],
       ["chats", "POST", approved],
       ["agent", "GET"],
       ["agent", "PUT", policy],
+      ["agent/git", "GET"],
+      ["agent/git", "PUT", { enabled: true, revision: 0 }],
       ["agent/login", "GET"],
       ["agent/providers", "POST", { action: "disconnect", id: "anthropic" }],
       ["agent/providers/check", "POST", { id: "openai" }],
