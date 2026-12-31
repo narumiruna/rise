@@ -123,7 +123,8 @@ export async function mcpOAuthOutbound(request) {
       capabilities: { tools: {} },
       serverInfo: { name: "docs", version: "1" },
     })
-  if (method === "notifications/initialized") return new Response(null, { status: 202 })
+  if (method === "notifications/initialized")
+    return new Response(null, { status: remote.expiredHandshake === auth ? 401 : 202 })
   if (method === "tools/list") {
     if (remote.holdList) await holdSandbox()
     if (remote.expired === auth) return new Response(null, { status: 401 })
@@ -1320,6 +1321,32 @@ export function registerMcpOAuthTests({
       assert.doesNotMatch(JSON.stringify(requests.slice(offset)), /Found document/)
     }
     assert.equal(remote.calls, 2)
+  })
+
+  test("MCP OAuth: refresh once on a rejected initialized notification, never repeat the tool", async () => {
+    const post = await setup("handshake-renew")
+    const saved = await connect(post)
+    await admin(812, "approve")
+    remote.expiredHandshake = `Bearer ${token(1)}`
+    remote.authorized.length = 0
+    assert.match(await run(812, 812), /Found document/)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    assert.deepEqual(
+      remote.authorized.map((r) => [r.method, r.auth]),
+      [
+        ["initialize", `Bearer ${token(1)}`],
+        ["notifications/initialized", `Bearer ${token(1)}`],
+        ["notifications/initialized", `Bearer ${token(2)}`],
+        ["tools/list", `Bearer ${token(2)}`],
+        ["tools/call", `Bearer ${token(2)}`],
+      ],
+    )
+    assert.equal((await server()).reconnect, false)
+    await restart(state, env, "mcp-clock")
+    await post("/discover", { ...connection, revision: saved.revision })
+    assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(2)}`)
+    assert.equal(remote.calls, 1)
+    assert.deepEqual(remote.renewals, [refresh(1)])
   })
 
   test("MCP OAuth: expiration during the server permission check cannot start a refresh", async () => {

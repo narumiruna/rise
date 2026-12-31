@@ -67,7 +67,12 @@ async function connected<T>(
       const method = typeof init?.body === "string" ? JSON.parse(init.body).method : undefined
       // A stateless header mismatch or a request for more input can make Pi
       // resubmit tools/call. Never send a second call, even with a fresh ID.
-      const safe = ["initialize", "server/discover", "tools/list"].includes(method)
+      const safe = [
+        "initialize",
+        "notifications/initialized",
+        "server/discover",
+        "tools/list",
+      ].includes(method)
       for (;;) {
         if (
           ++requests > maxRequests ||
