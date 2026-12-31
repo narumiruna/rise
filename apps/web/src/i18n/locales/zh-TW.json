@@ -340,7 +340,7 @@
   "mcp.clientSecret": "Client Secret（如有需要）",
   "mcp.sharedAccount": "啟用後，所有已核准且未暫停的聊天室都將共用你授權的帳號。登入不會自動啟用伺服器。",
   "mcp.connect": "使用 OAuth 連線",
-  "mcp.stepUp": "這份草稿需要更多權限。請先檢查上方的權限範圍，再決定是否重新授權。儲存前不會與聊天室共用變更。",
+  "mcp.stepUp": "這份草稿需要重新授權。請先檢查上方是否要求額外權限。儲存前不會與聊天室共用變更。",
   "mcp.staged": "OAuth 授權尚未儲存。儲存並啟用伺服器後，Telegram 才能使用這份新授權。",
   "mcp.oauthRetry": "OAuth 授權未完成。請開啟伺服器設定或新增伺服器，再試一次。",
   "mcp.reload": "重新載入設定",

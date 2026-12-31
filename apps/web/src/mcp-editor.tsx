@@ -502,7 +502,18 @@ export function McpEditor({
           <Failure
             message={mode === "auto" && error === "mcp.authentication" ? "mcp.bearerOnly" : error}
             reload={back}
-          />
+          >
+            {draft && error === "mcp.authentication" && !oauth && !approval && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={locked || noKey}
+                onClick={() => test("login")}
+              >
+                {t("mcp.reauthorize")}
+              </Button>
+            )}
+          </Failure>
         )}
         {approval && (
           <section className="mcp-approval" aria-labelledby="mcp-review">

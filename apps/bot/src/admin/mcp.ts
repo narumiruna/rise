@@ -263,9 +263,8 @@ export class McpServers {
         }
       }
     }
-    const needsScope = () => server.grant && this.#login.needsScope(server.grant)
-    if (authMode === "oauth" && (input.login || !server.grant || (input.draft && needsScope())))
-      return info()
+    const reconnectDraft = () => input.draft && server.grant && this.#login.reconnect(server.grant)
+    if (authMode === "oauth" && (input.login || !server.grant || reconnectDraft())) return info()
     const saved =
       previous &&
       previous.endpoint === endpoint &&
@@ -290,7 +289,7 @@ export class McpServers {
       }
     } catch (error) {
       record(null)
-      if (input.draft && needsScope()) return info()
+      if (reconnectDraft()) return info()
       if (authMode === "none" && error instanceof McpChallenge && error.status === 401)
         return info(error)
       throw error

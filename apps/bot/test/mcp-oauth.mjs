@@ -626,8 +626,42 @@ export function registerMcpOAuthTests({
     await saving
     remote.holdList = false
     assert.deepEqual(await server(), saved)
+    const retry = await post("/discover", draft)
+    assert.equal(retry.oauth.registration, "registered")
+    assert.deepEqual(retry.connection, tested.connection)
+    assert.deepEqual(await server(), saved)
+    const callback = await start(post, saved.revision, draft)
+    assert.equal(remote.registrations.length, 1)
+    assert.deepEqual(await server(), saved)
+    await post("/discover", draft, 409)
+    const renewed = await post("/oauth/finish", callback)
+    const ready = await post("/discover", renewed)
+    assert.equal(ready.tools.length, 1)
+    assert.deepEqual(await server(), saved)
     await post("/discover", { ...connection, revision: saved.revision })
     assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(1)}`)
+    const { servers } = await post("", { ...ready.connection, action: "save", enabled: true })
+    assert.notEqual(servers[0].revision, saved.revision)
+    assert.equal(servers[0].reconnect, false)
+    assert.equal(remote.authorized.at(-1).auth, `Bearer ${token(3)}`)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: an expired token before the first listing offers a new login without publishing", async () => {
+    const post = await setup("draft-expired")
+    remote.omitRefresh = true
+    remote.lifetime = 60
+    const draft = await post("/oauth/finish", await start(post))
+    await advance(65)
+    const retry = await post("/discover", draft)
+    assert.deepEqual(retry.connection, { ...connection, ...draft })
+    assert.equal(retry.oauth.registration, "registered")
+    assert.equal(await server(), undefined)
+    assert.equal(remote.exchanges, 1)
+    await connect(post, undefined, draft)
+    assert.ok((await server()).enabled)
+    assert.equal(remote.registrations.length, 1)
+    assert.equal(remote.exchanges, 2)
     assert.equal(remote.calls, 0)
   })
 
