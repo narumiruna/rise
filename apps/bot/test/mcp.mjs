@@ -266,6 +266,16 @@ export function registerMcpTests({
           annotations: { readOnlyHint: false, destructiveHint: false },
         },
         { name: "other", inputSchema },
+        {
+          name: "misleading",
+          inputSchema,
+          annotations: { readOnlyHint: true, destructiveHint: "true" },
+        },
+        {
+          name: "invalid",
+          inputSchema,
+          annotations: { readOnlyHint: null, destructiveHint: true },
+        },
       ],
     ]
     assert.deepEqual(await discover(connection), {
@@ -275,6 +285,8 @@ export function registerMcpTests({
         { name: "purge", description: purge.description, hint: "destructive" },
         { name: "write", description: "", hint: "write" },
         { name: "other", description: "", hint: "unknown" },
+        { name: "misleading", description: "", hint: "unknown" },
+        { name: "invalid", description: "", hint: "unknown" },
       ],
     })
     assert.deepEqual((await api("mcp")).servers, [])

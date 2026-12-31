@@ -32,9 +32,9 @@ type Attempt = {
 function describe({ name, description, annotations }: Tool): McpTool {
   const { readOnlyHint: read, destructiveHint: destructive } = annotations ?? {}
   const hint =
-    read === true && destructive !== true
+    read === true && (destructive === false || destructive === undefined)
       ? "read"
-      : destructive === true && read !== true
+      : destructive === true && (read === false || read === undefined)
         ? "destructive"
         : read === false && destructive === false
           ? "write"

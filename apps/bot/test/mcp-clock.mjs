@@ -10,14 +10,15 @@ export class ChatAccess extends Access {
 
   // Hold the dispatch check until the timed-out VM asks to settle its result.
   // Let dispatch resume first, while Pi has not yet cancelled the nested task.
-  blockDispatch() {
+  blockDispatch(serverOnly = false) {
+    this.serverOnly = serverOnly
     this.waiting = Promise.withResolvers()
     this.phase = "ready"
   }
 
   permitted(...args) {
     const ok = super.permitted(...args)
-    if (this.phase === "ready") {
+    if (this.phase === "ready" && (!this.serverOnly || args[2]?.length)) {
       this.phase = "blocked"
       return this.waiting.promise.then(() => ok)
     }

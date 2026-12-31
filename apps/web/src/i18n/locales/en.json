@@ -354,7 +354,7 @@
   "mcp.expired": "OAuth authorization expired or is no longer valid. Start authorization again.",
   "mcp.timeout": "The server took too long to respond. Try again.",
   "mcp.upstream": "Couldn’t connect or read the server’s response. Check the endpoint and try again.",
-  "mcp.limit": "This request exceeds the server, tool, HTTP request or response size limit.",
+  "mcp.limit": "This request exceeds a limit on servers, tools, HTTP requests, authorization URL length or response size.",
   "custom.title": "Custom provider settings",
   "custom.idTaken": "This ID is already in use. Choose another ID.",
   "custom.invalidEndpoint": "Enter a public HTTPS URL without credentials, a port, query parameters, a fragment or a trailing slash.",

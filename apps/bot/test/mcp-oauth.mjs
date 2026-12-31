@@ -277,6 +277,45 @@ export function registerMcpOAuthTests({
     await (await access()).advance(seconds)
   }
 
+  test("MCP OAuth: anonymous testing can propose a saved registration without sending credentials", async () => {
+    const post = await setup("anonymous-review")
+    remote.issuer = docs
+    const saved = await connect(post)
+    const input = { ...connection, revision: saved.revision }
+    const before = remote.authorized.length
+    const { oauth } = await post("/discover", { ...input, authMode: "none" })
+    assert.equal(remote.authorized.length, before)
+    assert.equal(oauth.registration, "registered")
+    const { authorizationUrl } = await post("/oauth/start", {
+      ...input,
+      fingerprint: oauth.fingerprint,
+    })
+    assert.equal(new URL(authorizationUrl).searchParams.get("client_id"), "generated-1")
+    assert.equal(remote.registrations.length, 1)
+    assert.equal(remote.authorized.length, before)
+    assert.deepEqual(await server(), saved)
+  })
+
+  test("MCP OAuth: a long supported scope still permits a registered authorization URL", async () => {
+    const post = await setup("long-scope")
+    remote.expectedScope = remote.challengeScope = "a".repeat(2048)
+    await connect(post)
+    assert.equal(remote.registrations.length, 1)
+    assert.equal(remote.exchanges, 1)
+  })
+
+  test("MCP OAuth: reject unsupported authorization URL sizes before registration", async () => {
+    const post = await setup("long-query")
+    remote.challengeScope = "%".repeat(2048)
+    remote.override = { authorization_endpoint: `${issuer}/${"a".repeat(1800)}` }
+    const input = { ...connection, oauthOrigins: [issuer] }
+    const { oauth } = await post("/discover", input)
+    const result = await post("/oauth/start", { ...input, fingerprint: oauth.fingerprint }, 409)
+    assert.equal(result.error, "limit")
+    assert.equal(remote.registrations.length, 0)
+    assert.equal(remote.exchanges, 0)
+  })
+
   test("MCP OAuth: discovery pins approved origins, resource, issuer, S256 and scopes before registration", async () => {
     let post = await setup("policy")
     const probe = { ...connection, authMode: "none" }
@@ -1281,6 +1320,26 @@ export function registerMcpOAuthTests({
       assert.doesNotMatch(JSON.stringify(requests.slice(offset)), /Found document/)
     }
     assert.equal(remote.calls, 2)
+  })
+
+  test("MCP OAuth: expiration during the server permission check cannot start a refresh", async () => {
+    const post = await setup("permission-timeout")
+    await advance(-3601)
+    await connect(post)
+    await advance(3601)
+    await admin(810, "approve")
+    const stub = await access()
+    await stub.blockDispatch(true)
+    const before = remote.authorized.length
+    await send(810, 810, scriptPrompt(810, `// @options: {"timeout_ms":400}\n${operation}`))
+    assert.match((await delivered(810, 810)).text, /Script failed|timeout|timed out/i)
+    assert.ok(await stub.released())
+    assert.deepEqual(remote.renewals, [])
+    assert.equal(remote.authorized.length, before)
+    assert.equal(remote.calls, 0)
+    assert.match(await run(810, 811), /Found document/)
+    assert.deepEqual(remote.renewals, [refresh(1)])
+    assert.equal(remote.calls, 1)
   })
 
   test("MCP OAuth: an expired script cannot dispatch after waiting for a token", async () => {

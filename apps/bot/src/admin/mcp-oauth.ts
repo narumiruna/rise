@@ -70,7 +70,7 @@ function destinations(info: Issuer) {
   return [new URL(info.resource).origin, ...(info.oauthOrigins ?? [])]
 }
 
-function approved(value: string, origins: string[]) {
+function approved(value: string, origins: string[], maxLength = 2048) {
   const url = new URL(value)
   check(
     validOrigin(url.origin) &&
@@ -78,7 +78,7 @@ function approved(value: string, origins: string[]) {
       !url.username &&
       !url.password &&
       !url.hash &&
-      value.length <= 2048,
+      value.length <= maxLength,
     "origin",
     400,
   )
@@ -287,6 +287,18 @@ export async function beginLogin(
   let clientInformation = input.clientId
     ? { client_id: input.clientId, client_secret: input.clientSecret }
     : plan.client
+  // Build the PKCE URL before any registration. Reserve room for the
+  // provider-assigned client ID (at most nine encoded bytes per UTF-16 unit).
+  const state = crypto.randomUUID()
+  const { authorizationUrl, codeVerifier } = await startAuthorization(metadata.issuer, {
+    ...info,
+    clientInformation: clientInformation ?? { client_id: "" },
+    state,
+  })
+  const maxUrl = 16 * 1024
+  const maxClientId = 1024
+  check(authorizationUrl.href.length + (clientInformation ? 0 : 9 * maxClientId) <= maxUrl, "limit")
+  approved(authorizationUrl.href, origins, maxUrl)
   if (!clientInformation) {
     const register = metadata.registration_endpoint
     check(register, "registration")
@@ -308,8 +320,9 @@ export async function beginLogin(
     check(
       result.redirect_uris.length === 1 &&
         result.redirect_uris[0] === redirectUrl &&
+        typeof result.client_id === "string" &&
         !!result.client_id &&
-        result.client_id.length <= 1024 &&
+        result.client_id.length <= maxClientId &&
         (!result.token_endpoint_auth_method || result.token_endpoint_auth_method === "none") &&
         (!result.client_secret || result.client_secret.length <= 8192),
       "registration",
@@ -322,14 +335,8 @@ export async function beginLogin(
       "registration",
     )
     clientInformation = { client_id: result.client_id, client_secret: result.client_secret }
+    authorizationUrl.searchParams.set("client_id", result.client_id)
   }
-  const state = crypto.randomUUID()
-  const { authorizationUrl, codeVerifier } = await startAuthorization(metadata.issuer, {
-    ...info,
-    clientInformation,
-    state,
-  })
-  approved(authorizationUrl.href, origins)
   check(current())
   const pending: Pending = { ...info, clientInformation, registeredScope, codeVerifier }
   return { pending, state, authorizationUrl: authorizationUrl.href }

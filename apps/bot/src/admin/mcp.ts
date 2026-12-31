@@ -241,11 +241,14 @@ export class McpServers {
     const connection = { id, endpoint, authMode, revision: input.revision, draft: input.draft }
     const info = async (challenge?: McpChallenge): Promise<McpDiscovery> => {
       try {
+        // An anonymous probe sends no token. Its OAuth proposal must use
+        // the same registration as /oauth/start for the unchanged endpoint.
+        const prior = previous?.endpoint === endpoint ? previous.grant : undefined
         const { oauth } = await this.#login.inspect(
           server,
           admin,
           current,
-          server.grant,
+          server.grant ?? prior,
           input.oauthOrigins,
           challenge,
         )

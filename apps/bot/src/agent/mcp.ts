@@ -11,7 +11,7 @@ import type { WorkspaceJob } from "./workspace"
 export type McpJob = WorkspaceJob & {
   script?: { taskId: number; live(): boolean }
   markDispatched(): void
-  authorizeMcp(server: string): Promise<McpTarget | undefined>
+  authorizeMcp(server: string, live: () => boolean): Promise<McpTarget | undefined>
   recoverMcp(server: string, ...args: Parameters<McpRecover>): ReturnType<McpRecover>
 }
 
@@ -56,7 +56,7 @@ export function mcpTools(current: () => McpJob | undefined): ToolRegistration[] 
         const input = args as { server: string; name: string; arguments?: Record<string, unknown> }
         try {
           if (!(await permitted())) throw new Error()
-          const target = await job.authorizeMcp(input.server)
+          const target = await job.authorizeMcp(input.server, live)
           if (!target) throw new Error()
           const call =
             name === "mcp_call" ? { name: input.name, arguments: input.arguments } : undefined

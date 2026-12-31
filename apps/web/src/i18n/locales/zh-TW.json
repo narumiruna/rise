@@ -354,7 +354,7 @@
   "mcp.expired": "OAuth 授權已過期或失效，請重新授權。",
   "mcp.timeout": "伺服器回應逾時，請再試一次。",
   "mcp.upstream": "無法連線或讀取伺服器的回應。請確認端點並再試一次。",
-  "mcp.limit": "伺服器數量、工具數量、HTTP 請求次數或回應大小超過限制。",
+  "mcp.limit": "伺服器數量、工具數量、HTTP 請求次數、授權網址長度或回應大小超過限制。",
   "custom.title": "自訂供應商設定",
   "custom.idTaken": "此 ID 已在使用中，請改用其他 ID。",
   "custom.invalidEndpoint": "請輸入公開的 HTTPS 網址，不含憑證、連接埠、查詢參數、片段或結尾斜線。",
