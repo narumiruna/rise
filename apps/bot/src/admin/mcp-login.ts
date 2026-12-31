@@ -349,7 +349,7 @@ export class McpLogin {
         const latest = this.kv.get<Record>(slot)
         if (
           error instanceof McpFailure &&
-          error.code === "authentication" &&
+          (error.code === "authentication" || error.code === "unexpectedScope") &&
           latest?.version === record.version
         ) {
           if (error instanceof RejectedClient)

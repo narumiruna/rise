@@ -132,6 +132,7 @@ test("MCP callbacks strip the fragment and accept only an opaque draft or a know
   }
   assert.deepEqual(consume(`draft=${draft}`), { draft })
   assert.deepEqual(consume("error=authentication"), { error: "mcp.authentication" })
+  assert.deepEqual(consume("error=unexpectedScope"), { error: "mcp.unexpectedScope" })
   assert.deepEqual(consume("draft=not-a-uuid"), { error: "mcp.expired" })
   assert.deepEqual(consume(`draft=${draft}&draft=${draft}`), { error: "mcp.expired" })
   for (const input of ["constructor", "__proto__", "<b>untrusted</b>"]) {

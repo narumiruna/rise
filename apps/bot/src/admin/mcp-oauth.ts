@@ -176,10 +176,18 @@ export async function discoverIssuer(
       ].filter((value): value is string => !!value && value !== serverOrigin),
     ),
   ]
+  // Some issuers advertise offline_access even when the resource omits it.
+  // Request it up front without replacing the provider's default scopes.
+  const requested = scope ?? resourceInfo.scopes_supported?.join(" ") ?? ""
+  const addOfflineAccess =
+    requested.trim() &&
+    metadata.scopes_supported?.includes("offline_access") &&
+    (!metadata.grant_types_supported || metadata.grant_types_supported.includes("refresh_token")) &&
+    !covers(requested, "offline_access")
   const info: Issuer = {
     oauthOrigins,
     resource,
-    scope: scope ?? resourceInfo.scopes_supported?.join(" ") ?? "",
+    scope: addOfflineAccess ? `${requested} offline_access` : requested,
     redirectUrl: `${origin}/api/agent/mcp/oauth/callback/${issuerKey}`,
     metadata: {
       issuer,
@@ -357,11 +365,10 @@ function credentials(client: Client, tokens: OAuthTokens): Credentials {
     "authentication",
     502,
   )
+  check(!scope || scope.length <= 2048, "authentication", 502)
   check(
-    !scope ||
-      (scope.length <= 2048 &&
-        (!client.scope || scope.split(" ").every((s) => client.scope.split(" ").includes(s)))),
-    "authentication",
+    !scope || !client.scope || scope.split(" ").every((s) => client.scope.split(" ").includes(s)),
+    "unexpectedScope",
     502,
   )
   return {

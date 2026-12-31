@@ -17,6 +17,7 @@ const errors = {
   conflict: "mcp.conflict",
   encryption: "mcp.encryption",
   authentication: "mcp.authentication",
+  unexpectedScope: "mcp.unexpectedScope",
   registration: "mcp.registration",
   expired: "mcp.expired",
   timeout: "mcp.timeout",

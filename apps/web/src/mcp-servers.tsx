@@ -87,7 +87,7 @@ export function McpServers({ busy, onExpired }: { busy: boolean; onExpired(): vo
           setSettings(settings)
           if (failure) {
             setError(failure)
-            setNotice("mcp.oauthRetry")
+            if (failure !== "mcp.unexpectedScope") setNotice("mcp.oauthRetry")
           }
           if (!result) return
           if (

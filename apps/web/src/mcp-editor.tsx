@@ -86,7 +86,12 @@ function OAuthDetails({
           </>
         )}
         <dt>{t("mcp.scopes")}</dt>
-        <dd>{info.scope || t("mcp.defaultScope")}</dd>
+        <dd>
+          {info.scope || t("mcp.defaultScope")}
+          {info.scope.split(" ").includes("offline_access") && (
+            <small>{t("mcp.offlineAccess")}</small>
+          )}
+        </dd>
         <dt>{t("mcp.callback")}</dt>
         <dd>
           <code>{info.redirectUrl}</code>
@@ -179,6 +184,7 @@ export function McpEditor({
   const [confirm, setConfirm] = useState<Action>()
   const retained = canKeepToken(server, endpoint)
   const sameOAuth = server?.authMode === "oauth" && server.endpoint === endpoint && mode === "oauth"
+  const needsLogin = error === "mcp.authentication" || error === "mcp.unexpectedScope"
   const noKey = !settings.encryptionAvailable && (mode === "oauth" || mode === "bearer")
   const locked = busy || pending
 
@@ -437,11 +443,7 @@ export function McpEditor({
             {sameOAuth && !draft && (
               <div className="mcp-actions">
                 <span>
-                  {t(
-                    server.reconnect || error === "mcp.authentication"
-                      ? "mcp.reconnect"
-                      : "mcp.authorized",
-                  )}
+                  {t(server.reconnect || needsLogin ? "mcp.reconnect" : "mcp.authorized")}
                 </span>
                 {!oauth && !approval && (
                   <Button
@@ -503,7 +505,7 @@ export function McpEditor({
             message={mode === "auto" && error === "mcp.authentication" ? "mcp.bearerOnly" : error}
             reload={back}
           >
-            {draft && error === "mcp.authentication" && !oauth && !approval && (
+            {draft && needsLogin && !oauth && !approval && (
               <Button
                 type="button"
                 variant="outline"
