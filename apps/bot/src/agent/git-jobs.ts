@@ -4,6 +4,7 @@ import { directoryFor, type Repositories, stage } from "./repositories"
 
 const key = "git-job"
 type Job = { id: number; request: CloneRequest; analysis?: boolean } & (
+  | { phase: "reserved"; taskId: number; callId: string }
   | { phase: "deciding" | "queued" | "downloading" }
   | { phase: "published"; repo: Checkout; inspected?: true }
   | { phase: "reply"; text: string }
@@ -32,6 +33,10 @@ export class GitJobs {
   }
 
   scope(id: number, text: string, current: () => boolean, analysis?: string): GitScope {
+    const pending = (taskId: number) => {
+      const job = this.get()
+      if (job?.id === id && job.phase === "reserved" && job.taskId === taskId) return job
+    }
     // Pi can return a completed submission without repeating any of its reads.
     const published = () => {
       const job = this.get()
@@ -47,10 +52,18 @@ export class GitJobs {
         check(job && current())
         if (!job.inspected) this.storage.kv.put<Job>(key, { ...job, inspected: true })
       },
-      queued: () => Boolean(this.get()),
-      confirm: (request) => {
+      reserve: (request, taskId, callId) => {
         check(current() && !analysis && !this.get())
-        this.storage.kv.put<Job>(key, { id, request, phase: "deciding" })
+        // Pi can commit the nested call before the enclosing script finishes.
+        // This record is not permission to start a download.
+        this.storage.kv.put<Job>(key, { id, request, phase: "reserved", taskId, callId })
+      },
+      reservation: (taskId) => pending(taskId)?.callId,
+      finishScript: (taskId, success) => {
+        const job = pending(taskId)
+        check(job && current() && !analysis)
+        if (success) this.storage.kv.put<Job>(key, { id, request: job.request, phase: "deciding" })
+        else this.storage.kv.delete(key)
       },
     }
   }
@@ -58,7 +71,9 @@ export class GitJobs {
   // The original model turn interprets the user's intent, not a keyword list.
   finishTurn(id: number, answer?: string) {
     const job = this.get()
-    if (job?.id !== id || job.phase !== "deciding") return false
+    if (job?.id !== id) return false
+    if (job.phase === "reserved") return true
+    if (job.phase !== "deciding") return false
     const analysis = answer ? answer === "GIT_ANALYZE" : undefined
     this.storage.kv.put<Job>(key, { ...job, phase: "queued", analysis })
     return true
@@ -79,6 +94,9 @@ export class GitJobs {
       return text
     }
     if (job.phase === "reply") return job.text
+    // A reboot before host confirmation leaves no authority to run the
+    // clone. Do not resubmit a writable script to reconstruct that decision.
+    if (job.phase === "reserved") return save("Git clone 在確認前中斷，沒有建立工作目錄。")
     if (job.phase === "downloading") return save("Git clone 已中斷，沒有建立工作目錄。")
     if (job.phase === "queued") {
       const directory = directoryFor(destination)

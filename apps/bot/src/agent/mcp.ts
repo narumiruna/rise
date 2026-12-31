@@ -6,11 +6,10 @@ import {
   type McpTarget,
   runMcp,
 } from "../mcp-client"
-import type { CloneRequest } from "./git-client"
 import type { WorkspaceJob } from "./workspace"
 
 export type McpJob = WorkspaceJob & {
-  script?: { taskId: number; live(): boolean; clone?: CloneRequest }
+  script?: { taskId: number; live(): boolean }
   markDispatched(): void
   authorizeMcp(server: string, live: () => boolean): Promise<McpTarget | undefined>
   recoverMcp(server: string, ...args: Parameters<McpRecover>): ReturnType<McpRecover>

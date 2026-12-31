@@ -113,8 +113,12 @@ export class Repositories {
       const delta = content.byteLength - (original?.size ?? 0)
       const files = repo.files + (original ? 0 : 1)
       check(files <= fileLimit && repo.bytes + delta <= 16 * MiB && delta <= this.capacity())
-      if (!original) fs.mkdirSync(full.slice(0, full.lastIndexOf("/")), { recursive: true })
-      fs.writeFileSync(full, Buffer.from(content), options)
+      // Give replacements a fresh inode in this transaction. Git can then
+      // detect an equal-size edit in the checkout second without rehashing
+      // and refreshing the entire index for each unchanged file.
+      if (original) fs.unlinkSync(full)
+      else fs.mkdirSync(full.slice(0, full.lastIndexOf("/")), { recursive: true })
+      fs.writeFileSync(full, Buffer.from(content), { mode: options?.mode ?? original?.mode })
       this.storage.sql.exec(
         "UPDATE git_repos SET bytes = bytes + ?, files = ? WHERE root = ?",
         delta,

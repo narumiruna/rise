@@ -146,6 +146,43 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: interruption after Pi commits the script cannot lose or run an unconfirmed reservation", async () => {
+    const id = 8143
+    await restart("git-confirm", {}, "workspace-seed")
+    await admin(id, "approve")
+    await (await access()).holdGitConfirmation(id)
+    serve()
+    const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
+    const offset = requests.length
+    await duringScript(
+      () => send(id, 1, prompt),
+      async () => {
+        const chat = await session(id)
+        const { job } = JSON.parse(await chat.captureGit())
+        assert.equal(job.phase, "reserved")
+        assert.ok(Number.isInteger(job.taskId))
+        assert.match(job.callId, /\/c1$/)
+        assert.deepEqual(traffic, [])
+        await assert.rejects(
+          chat.stopBeforeConfirmation(),
+          /Interrupted before Git confirmation|reset|disconnected/i,
+        )
+      },
+    )
+    const reply = (await delivered(id, 1)).text
+    const check = scriptPrompt(2, 'return load("writes")')
+    await send(id, 2, check)
+    assert.match(reply, /確認前中斷/)
+    assert.doesNotMatch(reply, /GIT_|queued/)
+    assert.equal(output((await delivered(id, 2)).text), 1)
+    assert.deepEqual(prompts(offset), [prompt, check])
+    assert.deepEqual(traffic, [])
+    assert.equal(await send(id, 1, prompt), null)
+    cloned(await clone(id, 3))
+    assert.deepEqual(traffic, transfer)
+    assert.equal(replies(id, 1).length, 1)
+  })
+
   test("Git: reboot recovers the analysis decision without resubmitting a writable turn", async () => {
     const id = 8140
     const state = "git-decision"
@@ -207,7 +244,7 @@ export function registerGitTests({
     await duringScript(
       () => send(id, 1, prompt),
       async () => {
-        snapshot = await chat.captureAnalysis()
+        snapshot = await chat.captureGit()
         const { job } = JSON.parse(snapshot)
         assert.equal(job.phase, "published")
         assert.equal(job.inspected, true)
@@ -705,6 +742,68 @@ export function registerGitTests({
         return await tools.git_diff({dir:"/workspace/demo"})`,
       ),
       /\+new/,
+    )
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: diff reports added and removed UTF-8 BOMs alone and with other edits", async () => {
+    const id = 8144
+    await setup("git-bom-diff", id)
+    const repo = repository({ "old.txt": "\uFEFFsame", "plain.txt": "same", "other.txt": "before" })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const [old, plain, both] = output(
+      await run(
+        id,
+        2,
+        `const dir="/workspace/demo"
+      await tools.write({path:"demo/old.txt",content:"same"})
+      await tools.write({path:"demo/plain.txt",content:"\\uFEFFsame"})
+      await tools.write({path:"demo/other.txt",content:"after"})
+      return [await tools.git_diff({dir,path:"old.txt"}),await tools.git_diff({dir,path:"plain.txt"}),await tools.git_diff({dir})]`,
+      ),
+    )
+    assert.equal(old, 'UTF-8 BOM removed: "old.txt"')
+    assert.equal(plain, 'UTF-8 BOM added: "plain.txt"')
+    assert.ok(both.includes(old) && both.includes(plain))
+    assert.match(both, /\+after/)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: status rehashes only touched files and still detects same-size edits", async () => {
+    const id = 8145
+    const state = "git-index"
+    await restart(state, {}, "workspace-seed")
+    await admin(id, "approve")
+    const repo = repository(
+      Object.fromEntries(Array.from({ length: 128 }, (_, i) => [`file-${i}`, "same"])),
+    )
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const chat = await session(id)
+    const clean = JSON.parse(await chat.statusReads())
+    assert.deepEqual(clean.reads, [])
+    assert.deepEqual(clean.changes, [])
+    await assert.rejects(chat.failManagedWrite(), /Simulated write failure/)
+    assert.deepEqual(JSON.parse(await chat.statusReads()), clean)
+    assert.equal(
+      output(
+        await run(
+          id,
+          2,
+          `await tools.write({path:"demo/file-5",content:"else"})
+      return JSON.parse(await tools.git_status({dir:"/workspace/demo"})).clean`,
+        ),
+      ),
+      false,
+    )
+    await restart(state, {}, "workspace-seed")
+    const { reads, changes, ino } = JSON.parse(await (await session(id)).statusReads(clean.mtimeMs))
+    assert.notEqual(ino, clean.ino)
+    assert.deepEqual(reads, ["file-5"])
+    assert.deepEqual(
+      changes.map((c) => c.path),
+      ["file-5"],
     )
     assert.deepEqual(traffic, transfer)
   })

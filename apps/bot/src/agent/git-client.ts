@@ -160,10 +160,7 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           return fs.lstatSync(path(p))
         },
         async lstat(p: string) {
-          const stat = fs.lstatSync(path(p))
-          // Git compares only whole seconds. Rehash equal-size edits even in the checkout second.
-          if (!download && stat.isFile() && !p.startsWith(`${dir}/.git/`)) stat.ctimeMs = 0
-          return stat
+          return fs.lstatSync(path(p))
         },
         async readdir(p: string) {
           return fs.readdirSync(path(p))

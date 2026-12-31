@@ -14,6 +14,7 @@ import {
   type ToolTaskInput,
 } from "@earendil-works/pi-durable"
 import {
+  type CodemodeToolDetails,
   type CodemodeToolInput,
   createCodemodeExtension,
 } from "@earendil-works/pi-durable/codemode"
@@ -150,16 +151,23 @@ export function sessionTools(ctx: DurableObjectState, env: Env, repos: Repositor
           api,
           context,
         )
-        if (script.clone && result.kind === undefined && !result.isError) {
-          const details = result.details as
-            | { calls?: { name: string; status: string }[] }
-            | undefined
-          if (details?.calls?.some((call) => call.name === "git_clone" && call.status === "ok")) {
+        const reserved = job.git?.reservation(api.taskId)
+        if (reserved && result.kind === undefined) {
+          const details = result.details as CodemodeToolDetails | undefined
+          const success =
+            !result.isError &&
+            details?.calls.some(
+              (call) =>
+                call.name === "git_clone" &&
+                call.status === "ok" &&
+                reserved === `${api.callId}/c${call.id}`,
+            ) === true
+          if (success) {
             if (!(await job.permitted()) || current !== job || job.script !== script)
               throw new Error("Access denied")
             context.abortSignal?.throwIfAborted()
-            job.git?.confirm(script.clone)
           }
+          job.git?.finishScript(api.taskId, success)
         }
         return result
       } finally {

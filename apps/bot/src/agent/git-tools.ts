@@ -9,8 +9,9 @@ export type GitScope = {
   analysis?: string
   inspected(): boolean
   recordInspection(): void
-  queued(): boolean
-  confirm(request: CloneRequest): void
+  reserve(request: CloneRequest, taskId: number, callId: string): void
+  reservation(taskId: number): string | undefined
+  finishScript(taskId: number, success: boolean): void
 }
 
 const descriptions = {
@@ -25,6 +26,10 @@ const descriptions = {
 }
 
 type Input = { dir: string; url: string; path?: string; offset?: number }
+
+function hasBom(bytes: Uint8Array) {
+  return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+}
 
 async function query(repos: Repositories, directory: string, name: string, input: Input) {
   const { workspace } = repos
@@ -73,6 +78,7 @@ async function query(repos: Repositories, directory: string, name: string, input
   let remaining = 2 * pageBytes
   let lines = 2048
   const decoder = new TextDecoder("utf-8", { fatal: true })
+  const bomChanges: string[] = []
   for (const file of paths) {
     const p = `${dir}/${file}`
     const { bytes } = await git.catFile({ dir, oid: repo.head, filepath: file })
@@ -81,6 +87,10 @@ async function query(repos: Repositories, directory: string, name: string, input
     if (remaining < 0) return limit
     const content = workspace.provider().readFileSync(p)
     check(typeof content !== "string")
+    // Computer removes the BOM when decoding both sides of a patch.
+    const before = hasBom(bytes)
+    if (before !== hasBom(content))
+      bomChanges.push(`UTF-8 BOM ${before ? "removed" : "added"}: ${JSON.stringify(file)}`)
     for (const data of [bytes, content]) {
       if (data.includes(0)) return limit
       try {
@@ -91,7 +101,8 @@ async function query(repos: Repositories, directory: string, name: string, input
       }
     }
   }
-  const diff = await git.diff({ dir, paths })
+  const patch = await git.diff({ dir, paths })
+  const diff = [...bomChanges, patch].filter(Boolean).join("\n")
   return diff && Buffer.byteLength(diff) <= pageBytes ? diff : limit
 }
 
@@ -140,10 +151,10 @@ export function gitTools(
           check(live() && (await job.permitted()) && live())
           let text: string
           if (name === "git_clone") {
-            check(!script.clone && !job.git.analysis && !job.git.queued())
+            check(!job.git.analysis)
             const request = cloneRequest(job.git.text, input.url, input.dir)
             repos.available(directory, request.dir)
-            script.clone = request
+            job.git.reserve(request, script.taskId, api.callId)
             text = JSON.stringify({ status: "queued", dir: request.dir })
           } else {
             check(!job.git.analysis || input.dir === job.git.analysis)
