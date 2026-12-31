@@ -157,14 +157,21 @@ export class McpLogin {
       throw new McpFailure("authentication", 502)
     })
     const flow = this.#flows.find((f) => f.id === server.id && f.endpoint === endpoint)
+    const draft = flow?.draft && flow.grant.slot === prior?.slot ? flow : undefined
+    const original = draft?.reusedSlot ? this.kv.get<Record>(draft.reusedSlot) : undefined
+    const status = prior && this.kv.get<Record>(prior.slot)
+    const clientRejected = status?.clientRejected || original?.clientRejected
     const registration =
       flow?.publicRegistration &&
-      !flow.draft &&
+      (!flow.draft || (draft && !clientRejected)) &&
       (flow.revision ?? "") === (server.revision ?? "") &&
       this.#valid(admin, flow)
         ? { ...flow.publicRegistration, clientId: flow.grant.clientId }
         : undefined
-    return proposal(info, client, registration, saved)
+    return proposal(info, client, registration, {
+      clientRejected,
+      requestedScope: status?.requestedScope,
+    })
   }
 
   async start(
@@ -193,6 +200,10 @@ export class McpLogin {
       const stateHash = await digest(state)
       const publicRegistration =
         !input.clientId && !pending.clientInformation.client_secret ? plan.registration : undefined
+      // An expired draft is removed below. Keep the saved client it came
+      // from, not the temporary slot that held its tokens.
+      const originalSlot =
+        previous && previous.grant.slot === prior?.slot ? previous.reusedSlot : prior?.slot
       check(live())
       this.clear(id)
       const cancel = crypto.randomUUID()
@@ -206,7 +217,7 @@ export class McpLogin {
         origin: admin.origin,
         stateHash,
         publicRegistration,
-        reusedSlot: plan.client && !plan.registration && !input.clientId ? prior?.slot : undefined,
+        reusedSlot: plan.client && !plan.registration && !input.clientId ? originalSlot : undefined,
         path: new URL(pending.redirectUrl).pathname,
         expires: Date.now() + 600000,
       })
@@ -248,17 +259,20 @@ export class McpLogin {
       // A denied login can retry the public registration within the original
       // window. Always erase the verifier and any confidential client data.
       if (this.#flows.includes(flow)) {
-        if (error instanceof RejectedClient && flow.reusedSlot && current()) {
-          // A failed sign-in must not overwrite or disconnect the active grant.
-          const saved = this.kv.get<Record>(flow.reusedSlot)
-          if (saved) this.kv.put(flow.reusedSlot, { ...saved, clientRejected: true })
-        }
+        if (error instanceof RejectedClient && current()) this.#rejectOriginal(flow)
         if (flow.publicRegistration && !(error instanceof RejectedClient))
           this.kv.delete(flow.grant.slot)
         else this.clear(flow.id)
       }
       throw error
     }
+  }
+
+  // A rejected registration must not disconnect the active grant.
+  #rejectOriginal(flow?: Flow) {
+    if (!flow?.reusedSlot) return
+    const saved = this.kv.get<Record>(flow.reusedSlot)
+    if (saved) this.kv.put(flow.reusedSlot, { ...saved, clientRejected: true })
   }
 
   // Consent belongs to the grant, not a token version. A concurrent refresh
@@ -331,13 +345,16 @@ export class McpLogin {
           error instanceof McpFailure &&
           error.code === "authentication" &&
           latest?.version === record.version
-        )
+        ) {
+          if (error instanceof RejectedClient)
+            this.#rejectOriginal(this.#flows.find((f) => f.grant.slot === slot))
           this.kv.put(slot, {
             ...latest,
             version: crypto.randomUUID(),
             reconnect: true,
             clientRejected: latest.clientRejected || error instanceof RejectedClient,
           })
+        }
         throw error
       }
     }

@@ -246,12 +246,12 @@ export async function proposal(
   // Match the final scope proposal, including a step-up requested by a tool.
   // Retry a public DCR registration only within its original consent window.
   let registration: PublicRegistration | undefined
-  if (!client && key) {
-    if (retry && retry.scope === info.scope) {
-      client = { client_id: retry.clientId }
-      registeredScope = info.scope
-      registration = { key, scope: info.scope, expires: retry.expires }
-    } else registration = { key, scope: info.scope, expires: Date.now() + 600000 }
+  if (retry && (client ? client.client_id === retry.clientId : retry.scope === info.scope)) {
+    client ??= { client_id: retry.clientId }
+    registeredScope ??= info.scope
+    registration = { key: retry.key, scope: info.scope, expires: retry.expires }
+  } else if (!client && key) {
+    registration = { key, scope: info.scope, expires: Date.now() + 600000 }
   }
   const oauth: McpOAuthInfo = {
     oauthOrigins: info.oauthOrigins,

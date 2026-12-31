@@ -665,6 +665,72 @@ export function registerMcpOAuthTests({
     assert.equal(remote.calls, 0)
   })
 
+  test("MCP OAuth: expired draft denial keeps the original public client and deadline", async () => {
+    const post = await setup("expired-public-retry")
+    remote.omitRefresh = true
+    remote.lifetime = 60
+    const draft = await post("/oauth/finish", await start(post))
+    await advance(300)
+    const retry = await start(post, undefined, draft)
+    await post("/oauth/finish", { ...retry, code: undefined, error: "access_denied" }, 409)
+    const input = { ...connection, login: true, oauthOrigins: [issuer] }
+    assert.equal((await post("/discover", input)).oauth.registration, "registered")
+    const again = await start(post)
+    assert.equal(remote.authorizingClient, "generated-1")
+    assert.equal(remote.registrations.length, 1)
+    await post("/oauth/finish", { ...again, code: undefined, error: "access_denied" }, 409)
+    await advance(301)
+    assert.equal((await post("/discover", input)).oauth.registration, "dynamic")
+    await connect(post)
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.exchanges, 2)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: rejecting a reused client after draft expiry still targets the saved registration", async () => {
+    const post = await setup("expired-saved-reject")
+    const saved = await connect(post)
+    remote.omitRefresh = true
+    remote.lifetime = 60
+    const draft = await post("/oauth/finish", await start(post, saved.revision))
+    await advance(70)
+    const retry = await start(post, saved.revision, draft)
+    assert.equal(remote.authorizingClient, "generated-1")
+    await post("/oauth/finish", { ...retry, code: undefined, error: "unauthorized_client" }, 502)
+    await restart(state, env, "mcp-clock")
+    assert.deepEqual(await server(), saved)
+    const { oauth } = await post("/discover", {
+      ...connection,
+      revision: saved.revision,
+      login: true,
+    })
+    assert.equal(oauth.registration, "dynamic")
+    await connect(post, saved.revision)
+    assert.equal(remote.authorizingClient, "generated-2")
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.calls, 0)
+  })
+
+  test("MCP OAuth: a rejected draft refresh excludes that public client from later logins", async () => {
+    const post = await setup("draft-refresh-rejected")
+    const saved = await connect(post)
+    const draft = await post("/oauth/finish", await start(post, saved.revision))
+    remote.refreshError = "invalid_client"
+    remote.expired = `Bearer ${token(2)}`
+    const retry = await post("/discover", draft)
+    assert.equal(retry.oauth.registration, "dynamic")
+    await post("/oauth/cancel", draft)
+    assert.deepEqual(await server(), saved)
+    const { oauth } = await post("/discover", {
+      ...connection,
+      revision: saved.revision,
+      login: true,
+    })
+    assert.equal(oauth.registration, "dynamic")
+    assert.equal(remote.registrations.length, 1)
+    assert.equal(remote.calls, 0)
+  })
+
   test("MCP OAuth: replace a rejected manual client without disconnecting the server", async () => {
     const post = await setup("replace-client")
     remote.manual = true
