@@ -17,9 +17,9 @@ export class ChatAccess extends Access {
     this.holdChat = id
   }
 
-  permitted(id, ...args) {
-    const allowed = super.permitted(id, ...args)
-    if (!allowed || id !== this.holdChat) return allowed
+  jobStatus(id, model, servers, requireGit) {
+    const status = super.jobStatus(id, model, servers, requireGit)
+    if (!requireGit || status !== "ready" || id !== this.holdChat) return status
     return this.env.CHATS.getByName(String(id))
       .awaitingGitConfirmation()
       .then(async (waiting) => {
@@ -27,7 +27,7 @@ export class ChatAccess extends Access {
           this.holdChat = undefined
           await fetch("https://gate.test/")
         }
-        return allowed
+        return status
       })
   }
 
@@ -130,8 +130,8 @@ export class ChatSession extends Session {
     )
   }
 
-  stopBeforeConfirmation() {
-    this.ctx.abort("Interrupted before Git confirmation")
+  interruptGit() {
+    this.ctx.abort("Interrupted Git turn")
   }
 
   async failManagedWrite() {

@@ -197,6 +197,35 @@ export function registerGitTests({
     assert.deepEqual(traffic, [])
   })
 
+  test("Git: restoring a removed model cannot revive a script denied during a Git query", async () => {
+    const id = 8168
+    await setup("workspace-gate", id)
+    cloned(await clone(id, 1))
+    const prompt = scriptPrompt(
+      2,
+      `/* hold */ /* hold second */ await tools.ls({path:"/workspace"})
+       await tools.git_branch({dir:"/workspace/demo"}).catch(()=>null)
+       await tools.write({path:"demo/README.md",content:"stale"})
+       return ${cloneCall({ url, dir: "/workspace/stale" })}`,
+      ` copy ${url} again`,
+    )
+    async function select(current) {
+      const result = await modelSettings({ current, allowed: [current], thinkingLevel: "off" })
+      assert.equal(result.status, 200)
+    }
+    await duringScript(
+      () => send(id, 2, prompt),
+      () => select(glm),
+      () => select(gemma),
+    )
+    assert.match(
+      await run(id, 3, 'return await tools.read({path:"demo/README.md"})'),
+      /Original line/,
+    )
+    assert.equal(replies(id, 2).length, 0)
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: a running script loses Git even if the switch is back on before its next call", async () => {
     const id = 8154
     await setup("workspace-gate", id)
@@ -352,6 +381,39 @@ export function registerGitTests({
       /Bluebird entry/,
     )
     assert.equal(replies(id, 1).length, 1)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: cancelling interrupted analysis preserves the existing conversation on restart", async () => {
+    const id = 8169
+    await setup("workspace-gate", id, "workspace-seed")
+    const history = "Remember the green lantern"
+    await send(id, 1, history)
+    await delivered(id, 1)
+    const prompt = scriptPrompt(2, `return ${cloneCall()}`, ` inspect ${url} after publication`)
+    analysisPrompt(prompt, '/* hold */ return await tools.read({path:"demo/src/main.txt"})')
+    const start = requests.length
+    await duringScript(
+      () => send(id, 2, prompt),
+      async () => {
+        const chat = await session(id)
+        assert.equal((await chat.gitState()).phase, "published")
+        await setGit(false)
+        await assert.rejects(chat.interruptGit(), /Interrupted Git turn|reset|disconnected/i)
+      },
+    )
+    const reply = (await delivered(id, 2)).text
+    cloned(reply)
+    assert.match(reply, /Git 設定已變更.*分析/)
+    assert.equal(requests.length, start + 3)
+    await send(id, 3, "continue after restart")
+    assert.equal((await delivered(id, 3)).text, "Pi says continue after restart")
+    assert.ok(requests.at(-1).messages.some((m) => m.role === "user" && m.content === history))
+    await setGit(true)
+    assert.match(
+      await run(id, 4, 'return await tools.read({path:"demo/src/main.txt"})'),
+      /Bluebird entry/,
+    )
     assert.deepEqual(traffic, transfer)
   })
 
@@ -512,10 +574,7 @@ export function registerGitTests({
         assert.ok(Number.isInteger(job.taskId))
         assert.match(job.callId, /\/c1$/)
         assert.deepEqual(traffic, [])
-        await assert.rejects(
-          chat.stopBeforeConfirmation(),
-          /Interrupted before Git confirmation|reset|disconnected/i,
-        )
+        await assert.rejects(chat.interruptGit(), /Interrupted Git turn|reset|disconnected/i)
       },
     )
     const reply = (await delivered(id, 1)).text

@@ -49,17 +49,25 @@ export async function holdSandbox() {
   return new Response()
 }
 
-export async function duringScript(start, change) {
-  gate = { started: Promise.withResolvers(), resume: Promise.withResolvers() }
+export async function duringScript(start, ...changes) {
+  const gates = changes.map(() => ({
+    started: Promise.withResolvers(),
+    resume: Promise.withResolvers(),
+  }))
+  gate = gates[0]
   try {
     await start()
-    await Promise.race([
-      gate.started.promise,
-      wait(5000, null, { ref: false }).then(() => assert.fail("Sandbox did not reach first call")),
-    ])
-    await change()
+    for (const [index, change] of changes.entries()) {
+      await Promise.race([
+        gate.started.promise,
+        wait(5000, null, { ref: false }).then(() => assert.fail("Sandbox did not reach call")),
+      ])
+      await change()
+      if (gates[index + 1]) gate = gates[index + 1]
+      gates[index].resume.resolve()
+    }
   } finally {
-    gate.resume.resolve()
+    for (const held of gates) held.resume.resolve()
   }
 }
 

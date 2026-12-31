@@ -75,6 +75,11 @@ export async function openAgent(ctx: DurableObjectState, env: Env, repos: Reposi
   }
   return {
     reset,
+    async abandon(updateId: number) {
+      if (storage.kv.get("agent-submission") !== updateId) return
+      await abort()
+      storage.kv.delete("agent-submission")
+    },
     async completedAnswer(updateId: number) {
       // Read the terminal submission only. Never resubmit a writable turn.
       const result = await root.commit(

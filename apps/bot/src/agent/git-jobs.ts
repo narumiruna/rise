@@ -94,6 +94,7 @@ export class GitJobs {
     current: () => boolean,
     permitted: () => Promise<boolean>,
     analyze: (dir: string) => Promise<string | undefined>,
+    warning: string,
   ) {
     const { id, request } = job
     const save = (message: string) => {
@@ -103,7 +104,7 @@ export class GitJobs {
       return text
     }
     if (job.phase === "reply") return job.text
-    const cancelled = () => save(gitCancelled)
+    const cancelled = () => save(gitCancelled + warning)
     if (job.phase !== "published" && !(await permitted())) return cancelled()
     // A reboot before host confirmation leaves no authority to run the
     // clone. Do not resubmit a writable script to reconstruct that decision.
@@ -139,7 +140,7 @@ export class GitJobs {
     const result = `已複製到 ${dir}（${branch}，${head.slice(0, 8)}）。`
     if (job.analysis === undefined) return save(`${result}\n無法確認後續要求，未進行分析。`)
     if (!job.analysis) return save(result)
-    const skipped = () => save(`${result}\nGit 設定已變更，未完成分析。`)
+    const skipped = () => save(`${result}\nGit 設定已變更，未完成分析。${warning}`)
     if (!(await permitted()) || !current()) return skipped()
     const answer = await analyze(dir).catch(() => undefined)
     if (!(await permitted()) || !current()) return skipped()

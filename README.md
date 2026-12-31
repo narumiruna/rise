@@ -111,7 +111,7 @@ Use a model that supports tool calls. The model can call `codemode` to run JavaS
 
 An administrator controls all five built-in Git tools in **Git Settings**. They are on by default for all approved, unpaused groups and private chats. Change the switch and confirm to save it for everyone. No redeployment is required.
 
-- **Off:** Rise blocks new clones and local Git queries. Queued clones are cancelled. Downloads and read-only analysis stop at the next permission check. A request already sent can finish. Rise does not publish a partial checkout. If analysis stops after publication, the completed clone stays available.
+- **Off:** Rise blocks new clones and local Git queries. Queued clones are cancelled. Downloads and read-only analysis stop at the next permission check. A request already sent can finish. Rise does not publish a partial checkout. If analysis stops after publication, the completed clone stays available. Cancelling Git cannot undo an MCP call. If Rise warns that the result is unknown, check the external service before you repeat the operation.
 - **On again:** Only new requests can use Git. Rise does not restart cancelled work. A saved reply can still be delivered.
 - **Either setting:** Chat, file tools, script data and MCP stay available. Existing files and local edits remain, and managed `.git` directories stay protected. Turning Git off does not free space, raise [workspace limits](#workspace-limits-and-costs) or cap costs.
 

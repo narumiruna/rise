@@ -9,7 +9,10 @@ export class CodemodeSandbox extends Sandbox {
     return super.execute(request, async (messages) => {
       const reply = await exchange(messages)
       const call = messages.find((m) => m.type === "call")
-      if (call?.id === 1 && request.data.code.includes("/* hold */"))
+      if (
+        (call?.id === 1 && request.data.code.includes("/* hold */")) ||
+        (call?.id === 2 && request.data.code.includes("/* hold second */"))
+      )
         await fetch("https://gate.test/")
       if (call?.id === 2 && request.data.code.includes("/* interrupt */"))
         throw new Error("Interrupted RPC")

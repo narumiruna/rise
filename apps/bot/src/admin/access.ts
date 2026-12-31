@@ -127,24 +127,24 @@ export class ChatAccess extends DurableObject {
     }
   }
 
-  jobStatus(id: number, job: Snapshot, servers: string[]) {
+  jobStatus(id: number, job: Snapshot, servers: string[], requireGit = false) {
     if (!this.allowed(id, job.grant ?? 0) || !this.#providers.matches(job)) return "stale"
     const states = servers.map((server) => this.#mcp.status(job, server))
     // A changed or disabled server suppresses even a warning about another server.
     if (states.includes("stale")) return "stale"
-    return states.includes("reconnect") ? "reconnect" : "ready"
+    if (states.includes("reconnect")) return "reconnect"
+    if (requireGit) {
+      const git = this.gitSettings()
+      // Only inbox entries carrying the original Git capability can use revision zero.
+      const revision = job.gitRevision === undefined ? 0 : job.gitRevision
+      if (job.grant === undefined || !git?.enabled || git.revision !== revision)
+        return "git-disabled"
+    }
+    return "ready"
   }
 
   permitted(id: number, job: Snapshot, servers: string[] = [], requireGit = false) {
-    if (this.jobStatus(id, job, servers) !== "ready") return false
-    if (!requireGit) return true
-    const git = this.gitSettings()
-    // Only inbox entries carrying the original Git capability can use revision zero.
-    return (
-      job.grant !== undefined &&
-      git?.enabled === true &&
-      git.revision === (job.gitRevision === undefined ? 0 : job.gitRevision)
-    )
+    return this.jobStatus(id, job, servers, requireGit) === "ready"
   }
 
   async authorizeMcp(id: number, job: Snapshot, server: string) {

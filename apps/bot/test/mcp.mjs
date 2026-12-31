@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
-import { clonePrompt, duringTransfer, traffic } from "./git.mjs"
+import { clonePrompt, duringTransfer, serve, traffic } from "./git.mjs"
 import { duringScript, holdSandbox, scriptPrompt } from "./workspace.mjs"
 
 const origin = "https://mcp.example.com"
@@ -566,6 +566,40 @@ export function registerMcpTests({
     assert.deepEqual((await api("mcp")).servers, [])
     assert.deepEqual(output(await run(chat, 608, inspect)), [])
     assert.equal(remote.log.length, 0)
+  })
+
+  test("Git settings: clone cancellation preserves a lost MCP write warning across delivery retry", async () => {
+    await setup("git-mcp-lost", encryption, "workspace-seed")
+    serve()
+    await admin(chat, "approve")
+    await change(save)
+    const url = "https://github.com/rise-fixtures/demo"
+    const prompt = scriptPrompt(
+      6353,
+      `return await Promise.all([tools.git_clone({url:"${url}"}), ${call("lost", "purge")}])`,
+      ` clone ${url}`,
+    )
+    remote.hold = "tools/call"
+    await duringScript(
+      () => send(chat, 6353, prompt),
+      async () => {
+        const queue = await session(chat)
+        for (let i = 0; i < 100 && !(await queue.gitState()).phase; i++) await wait(10)
+        assert.equal((await queue.gitState()).phase, "reserved")
+        await setGit(false)
+        rejectDelivery()
+      },
+    )
+    const reply = (await delivered(chat, 6353)).text
+    assert.match(reply, /Git 設定已變更.*取消/)
+    assert.match(reply, /MCP.*無法確認操作結果.*勿直接重試/)
+    await send(chat, 6353, prompt)
+    assert.match(await run(chat, 6354, 'return "next"'), /next/)
+    assert.deepEqual(
+      calls().map((c) => c.arguments.query),
+      ["lost"],
+    )
+    assert.deepEqual(traffic, [])
   })
 
   test("Git settings: an in-flight and a subsequent MCP call survive disabling Git", async () => {
