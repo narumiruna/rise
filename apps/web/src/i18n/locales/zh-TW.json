@@ -370,7 +370,7 @@
   "git.localHint": "查看檔案變更、差異、最新提交和分支，不會連上 GitHub。",
   "git.retained": "停用不會刪除專案或釋出儲存空間。工作區仍可讀寫檔案，MCP 工具不受影響。",
   "git.limits": "查看工具與容量限制",
-  "git.cloneLimits": "{clone} 只支援公開 GitHub 專案。每次複製最多 512 個檔案，工作目錄的檔案內容合計最多 8 MiB。另有下載和解壓縮限制。",
+  "git.cloneLimits": "{clone} 只支援公開的 GitHub 專案。每次最多下載 16 MiB，工作目錄最多 4,096 個檔案，單檔上限 4 MiB，內容合計上限 64 MiB。每個聊天室的所有專案共用 256 MiB，包含 Git 中繼資料。",
   "git.localTools": "本機查詢：{status}、{diff}、{log}、{branch}。",
   "git.noPush": "內建 Git 工具不能推送變更。啟用不會預留空間，實際下載才會增加用量。",
   "git.disableTitle": "停用 Git 工具？",

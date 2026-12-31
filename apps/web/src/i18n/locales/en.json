@@ -370,7 +370,7 @@
   "git.localHint": "Check file changes, diffs, the latest commit and branches without contacting GitHub.",
   "git.retained": "Disabling Git doesn’t delete repositories or free up storage. Chats can still read and write workspace files and use MCP tools.",
   "git.limits": "View tools and storage limits",
-  "git.cloneLimits": "{clone} supports only public GitHub repositories. Each checkout can contain up to 512 files and 8 MiB of file content. Download and decompression limits also apply.",
+  "git.cloneLimits": "{clone} supports only public GitHub repositories. A clone can download up to 16 MiB and check out up to 4,096 files (4 MiB each, 64 MiB total). All repositories in a chat share 256 MiB, including Git metadata.",
   "git.localTools": "Local queries: {status}, {diff}, {log} and {branch}.",
   "git.noPush": "The built-in Git tools can’t push changes. Enabling Git doesn’t reserve space. Cloning a repository uses storage.",
   "git.disableTitle": "Disable Git tools?",

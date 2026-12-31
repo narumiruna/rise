@@ -13,15 +13,16 @@ import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 export { default } from "../src/index.ts"
 
 export class ChatAccess extends Access {
-  holdGitConfirmation(id) {
+  holdGitCheck(id, phase) {
     this.holdChat = id
+    this.holdPhase = phase
   }
 
   jobStatus(id, model, servers, requireGit) {
     const status = super.jobStatus(id, model, servers, requireGit)
     if (!requireGit || status !== "ready" || id !== this.holdChat) return status
     return this.env.CHATS.getByName(String(id))
-      .awaitingGitConfirmation()
+      .atGitCheck(this.holdPhase)
       .then(async (waiting) => {
         if (waiting) {
           this.holdChat = undefined
@@ -120,9 +121,19 @@ export class ChatSession extends Session {
     storage.kv.put("git-job", job)
   }
 
-  async awaitingGitConfirmation() {
+  stagedFiles() {
     const { storage } = this.ctx
-    if (storage.kv.get("git-job")?.phase !== "reserved") return false
+    const job = storage.kv.get("git-job")
+    if (job?.phase !== "downloading") return []
+    const fs = new Workspace({ storage }).provider()
+    const root = stage(job.id)
+    return fs.existsSync(root) ? fs.readdirSync(root).filter((name) => name !== ".git") : []
+  }
+
+  async atGitCheck(phase) {
+    const { storage } = this.ctx
+    if (storage.kv.get("git-job")?.phase !== phase) return false
+    if (phase === "downloading") return this.stagedFiles().length > 0
     const root = await open(storage)
     return root.commit(
       async (tx) => (await tx.doc(CodemodeStoreDoc, root.id)).values.writes === 1,

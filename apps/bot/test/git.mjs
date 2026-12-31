@@ -1,9 +1,11 @@
 import assert from "node:assert/strict"
+import { randomBytes } from "node:crypto"
 import { test } from "node:test"
 import { setTimeout as wait } from "node:timers/promises"
 import { repository } from "./git-server.mjs"
 import { analysisPrompt, duringScript, scriptPrompt } from "./workspace.mjs"
 
+const MiB = 1024 * 1024
 const url = "https://github.com/rise-fixtures/demo"
 const project = repository({
   "README.md": "Original line\n",
@@ -165,7 +167,7 @@ export function registerGitTests({
     await setGit(false)
     const chat = await session(id)
     const [repo] = (await chat.gitState()).repos
-    const max = 64 * 1024 * 1024
+    const max = 256 * MiB
     await chat.setGitUsage(max - repo.bytes - 1)
     const result = await run(
       id,
@@ -334,10 +336,41 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: disabling between checkout batches discards partial files and releases the directory", async () => {
+    const id = 8171
+    await setup("git-checkout-batch", id, "workspace-seed")
+    const chat = await session(id)
+    // Selecting "a" on its own would match all 513 files in Computer.
+    const files = { a: "prefix" }
+    for (let i = 0; i < 512; i++) files[`a-${String(i).padStart(3, "0")}`] = "sample"
+    serve(repository(files).respond)
+    await (await access()).holdGitCheck(id, "downloading")
+    await duringScript(
+      () => send(id, 1, clonePrompt(1)),
+      async () => {
+        const staged = await chat.stagedFiles()
+        assert.equal(staged.length, 512)
+        assert.ok(staged.includes("a") && !staged.includes("a-511"))
+        assert.deepEqual((await chat.gitState()).repos, [])
+        await setGit(false)
+      },
+    )
+    cancelled((await delivered(id, 1)).text)
+    await empty(id, 2)
+    const state = await chat.gitState()
+    assert.deepEqual(state.staging, [])
+    assert.deepEqual(state.repos, [])
+    assert.deepEqual(traffic, transfer)
+    await setGit(true)
+    serve()
+    cloned(await clone(id, 3))
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: a change at confirmation cancels the reservation without replaying the script", async () => {
     const id = 8157
     await setup("git-settings-confirm", id, "workspace-seed")
-    await (await access()).holdGitConfirmation(id)
+    await (await access()).holdGitCheck(id, "reserved")
     const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
     const offset = requests.length
     await duringScript(
@@ -561,7 +594,7 @@ export function registerGitTests({
     const id = 8143
     await restart("git-confirm", {}, "workspace-seed")
     await admin(id, "approve")
-    await (await access()).holdGitConfirmation(id)
+    await (await access()).holdGitCheck(id, "reserved")
     serve()
     const prompt = clonePrompt(1, 'store("writes",(load("writes")??0)+1);')
     const offset = requests.length
@@ -959,7 +992,7 @@ export function registerGitTests({
     for (const [i, entry] of [
       ["120000", "../outside"],
       ["160000", "submodule"],
-      "x".repeat(1024 * 1024 + 1),
+      "x".repeat(4 * MiB + 1),
     ].entries()) {
       const repo = repository({ "README.md": "partial", unsafe: entry })
       serve(repo.respond)
@@ -972,10 +1005,54 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: clone and edit a multi-package repository beyond the old size limits", async () => {
+    const id = 8170
+    await setup("git-monorepo", id, "workspace-seed")
+    const chat = await session(id)
+    await chat.setGitUsage(64 * MiB)
+    // 4,096 files, over 39 MiB of content. Include poorly compressible assets
+    // so the shallow transfer also exceeds the old 4 MiB download limit.
+    const packages = {}
+    for (let i = 0; i < 409; i++) {
+      const files = {}
+      for (let j = 0; j < 10; j++) files[`file-${j}`] = `${i}/${j}\n${"content\n".repeat(1024)}`
+      packages[`pkg-${i}`] = files
+    }
+    const assets = {}
+    for (let i = 0; i < 4; i++) assets[`image-${i}`] = randomBytes(2 * MiB)
+    const repo = repository({ packages, assets, "README.md": "initial", LICENSE: "test" })
+    assert.ok(repo.size > 8 * MiB && repo.count > 4096)
+    serve(repo.respond)
+    await send(id, 1, clonePrompt(1))
+    cloned((await delivered(id, 1, 35_000)).text, "/workspace/demo", repo)
+    const state = await chat.gitState()
+    const saved = state.repos.find((r) => r.head === repo.head)
+    assert.equal(saved.files, 4096)
+    assert.ok(saved.bytes > 47 * MiB)
+    assert.deepEqual(state.staging, [])
+    await restart("git-monorepo")
+    const result = await run(
+      id,
+      2,
+      `${requireDenied}
+      const dir="/workspace/demo"
+      await denied("write",{path:"demo/extra",content:"extra"})
+      await tools.write({path:"demo/README.md",content:"fixed"})
+      const [status,diff]=await Promise.all([tools.git_status({dir}),tools.git_diff({dir,path:"README.md"})])
+      return [await tools.read({path:"demo/packages/pkg-408/file-9",limit:1}),
+        JSON.parse(status).files.map(f=>f.path),diff]`,
+    )
+    const [file, paths, diff] = output(result)
+    assert.match(file, /408\/9/)
+    assert.deepEqual(paths, ["README.md"])
+    assert.match(diff, /\+fixed/)
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: reject excessive transfers and repeated tree entries before publication", async () => {
     const id = 8127
     await setup("git-limits", id)
-    for (const [i, bytes] of [512 * 1024 + 1, 4 * 1024 * 1024].entries()) {
+    for (const [i, bytes] of [2 * MiB + 1, 16 * MiB].entries()) {
       serve(async (request) => {
         const response = await project.respond(request)
         return request.method === (i ? "POST" : "GET")
@@ -988,8 +1065,8 @@ export function registerGitTests({
     const repeated = (count, value) =>
       Object.fromEntries(Array.from({ length: count }, (_, i) => [`file-${i}`, value]))
     for (const [i, tree] of [
-      repeated(513, "small"),
-      repeated(9, "x".repeat(1024 * 1024)),
+      repeated(4097, "small"),
+      repeated(17, "x".repeat(4 * MiB)),
       { dir: { ".git": { HEAD: "hidden" } } },
       { ["x".repeat(505)]: "long" },
     ].entries()) {
@@ -1001,19 +1078,14 @@ export function registerGitTests({
     const repo = repository(repeated(512, "small"))
     serve(repo.respond)
     cloned(await clone(id, 8), "/workspace/demo", repo)
-    assert.equal(
-      output(
-        await run(
-          id,
-          9,
-          `${requireDenied}
-      await denied("write",{path:"demo/extra",content:"extra"})
+    const changes = await run(
+      id,
+      9,
+      `await tools.write({path:"demo/extra",content:"extra"})
       await tools.write({path:"demo/file-0",content:"fixed"})
       return JSON.parse(await tools.git_status({dir:"/workspace/demo"})).files.map(f=>f.path)`,
-        ),
-      )[0],
-      "file-0",
     )
+    assert.deepEqual(output(changes), ["extra", "file-0"])
     assert.deepEqual(traffic, transfer)
   })
 
@@ -1376,7 +1448,7 @@ export function registerGitTests({
     await admin(id, "approve")
     serve()
     const chat = await session(id)
-    const max = 64 * 1024 * 1024
+    const max = 256 * MiB
     await chat.setGitUsage(max - 1)
     assert.match(await clone(id, 1), /未完成/)
     await empty(id, 2)
