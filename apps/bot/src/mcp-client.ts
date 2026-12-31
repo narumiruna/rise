@@ -96,24 +96,19 @@ async function connected<T>(
         const header = response.headers.get("WWW-Authenticate") ?? ""
         const challenge = parseWwwAuthenticate(header)
         await response.body?.cancel()
-        if (
-          token &&
-          target.oauth &&
-          recover &&
-          (status === 401 || challenge.error === "insufficient_scope") &&
-          (await permitted())
-        ) {
-          const retry = safe && !refreshed && status === 401
-          const next = await recover(
-            token,
-            status,
-            retry,
-            status === 403 ? challenge.scope : undefined,
-          )
-          if (retry && next) {
-            token = next
-            refreshed = true
-            continue
+        if (token && target.oauth && recover && !signal.aborted) {
+          if (status === 403 && challenge.error === "insufficient_scope") {
+            // The grant may already need consent. Recovery rechecks ownership
+            // and revisions without authorizing any more requests.
+            if (!attempt || attempt.live()) await recover(token, status, false, challenge.scope)
+          } else if (status === 401 && (await permitted())) {
+            const retry = safe && !refreshed
+            const next = await recover(token, status, retry)
+            if (retry && next) {
+              token = next
+              refreshed = true
+              continue
+            }
           }
         }
         throw new McpChallenge(header, status)

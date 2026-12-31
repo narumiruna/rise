@@ -102,11 +102,23 @@ export class ChatAccess extends DurableObject {
     return allowed() ? target : undefined
   }
 
-  async recoverMcp(id: number, job: Snapshot, server: string, ...args: Parameters<McpRecover>) {
-    const allowed = () => this.permitted(id, job, [server])
+  async recoverMcp(
+    id: number,
+    job: Snapshot,
+    used: string[],
+    server: string,
+    ...args: Parameters<McpRecover>
+  ) {
+    // A previous response can already have put this grant in reconnect.
+    // Only record a scope challenge in that state. Never issue a token.
+    const consent = args[1] === 403
+    const allowed = () => {
+      const status = this.jobStatus(id, job, used)
+      return used.includes(server) && (status === "ready" || (consent && status === "reconnect"))
+    }
     if (!allowed()) return
     const token = await this.#mcp.recover(server, allowed, ...args).catch(() => undefined)
-    return allowed() ? token : undefined
+    return !consent && allowed() ? token : undefined
   }
 
   async authorize(id: number, job: Snapshot) {

@@ -266,17 +266,19 @@ export class McpLogin {
   requireConsent({ slot }: Grant, rejected: string, scope?: string) {
     const record = this.kv.get<Record>(slot)
     check(record, "authentication", 502)
-    this.kv.put(slot, {
-      ...record,
-      reconnect: true,
-      requestedScope:
-        scope &&
-        scope.length <= 2048 &&
-        /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(scope) &&
-        !scope.includes(rejected)
-          ? scope
-          : undefined,
-    })
+    let requestedScope = record.requestedScope
+    if (
+      scope &&
+      scope.length <= 2048 &&
+      /^[\x21\x23-\x5B\x5D-\x7E]+(?: [\x21\x23-\x5B\x5D-\x7E]+)*$/.test(scope) &&
+      !scope.includes(rejected)
+    ) {
+      const combined = new Set(requestedScope?.split(" "))
+      for (const value of scope.split(" ")) combined.add(value)
+      const merged = [...combined].join(" ")
+      if (merged.length <= 2048) requestedScope = merged
+    }
+    this.kv.put(slot, { ...record, reconnect: true, requestedScope })
   }
 
   needsScope(grant: Grant) {

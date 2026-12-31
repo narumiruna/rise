@@ -203,7 +203,7 @@ function covers(registered: string, requested: string) {
   return requested.split(" ").every((s) => !s || allowed.has(s))
 }
 
-export type PublicRegistration = { key: string; expires: number }
+export type PublicRegistration = { key: string; scope: string; expires: number }
 
 export async function proposal(
   info: Issuer,
@@ -212,6 +212,12 @@ export async function proposal(
   status?: { requestedScope?: string; clientRejected?: boolean },
 ) {
   const { metadata, resource, redirectUrl } = info
+  // Starting a step-up consumes the unpublished draft. Keep its reviewed
+  // scope bound to the original discovery for a retry after consent denial.
+  const key = metadata.registration_endpoint && (await digest(JSON.stringify(info)))
+  const retry =
+    registered && registered.key === key && registered.expires > Date.now() ? registered : undefined
+  if (retry) info = { ...info, scope: retry.scope }
   let client =
     prior &&
     prior.resource === resource &&
@@ -240,13 +246,12 @@ export async function proposal(
   // Match the final scope proposal, including a step-up requested by a tool.
   // Retry a public DCR registration only within its original consent window.
   let registration: PublicRegistration | undefined
-  if (!client && metadata.registration_endpoint) {
-    const key = await digest(JSON.stringify(info))
-    if (registered?.key === key && registered.expires > Date.now()) {
-      client = { client_id: registered.clientId }
+  if (!client && key) {
+    if (retry && retry.scope === info.scope) {
+      client = { client_id: retry.clientId }
       registeredScope = info.scope
-      registration = { key, expires: registered.expires }
-    } else registration = { key, expires: Date.now() + 600000 }
+      registration = { key, scope: info.scope, expires: retry.expires }
+    } else registration = { key, scope: info.scope, expires: Date.now() + 600000 }
   }
   const oauth: McpOAuthInfo = {
     oauthOrigins: info.oauthOrigins,

@@ -139,6 +139,15 @@ export async function mcpOAuthOutbound(request) {
   }
   assert.equal(method, "tools/call")
   remote.calls++
+  if (remote.scopes) {
+    const { started, resume, scope } = remote.scopes[remote.calls - 1]
+    started.resolve()
+    await resume.promise
+    return new Response(null, {
+      status: 403,
+      headers: { "WWW-Authenticate": `Bearer error="insufficient_scope", scope="${scope}"` },
+    })
+  }
   if (remote.holdCall) await holdSandbox()
   if (remote.rejectCall)
     return new Response(null, {
@@ -811,6 +820,32 @@ export function registerMcpOAuthTests({
     assert.equal(remote.calls, 0)
   })
 
+  test("MCP OAuth: initial expanded consent survives denial only in the same session and metadata", async () => {
+    const post = await setup("initial-denied")
+    remote.listScope = "write"
+    const ticket = await post("/oauth/finish", await start(post))
+    const challenge = await post("/discover", ticket)
+    remote.expectedScope = "read write"
+    const denied = await start(post, undefined, ticket)
+    await post("/oauth/finish", { ...denied, code: undefined, error: "access_denied" }, 409)
+    await restart(state, env, "mcp-clock")
+    const input = { ...connection, login: true, oauthOrigins: [issuer] }
+    const other = await browser()
+    assert.equal((await other("/discover", input)).oauth.scope, "read")
+    remote.override = { authorization_endpoint: `${issuer}/different` }
+    assert.equal((await post("/discover", input)).oauth.scope, "read")
+    remote.override = undefined
+    const { oauth } = await post("/discover", input)
+    assert.equal(oauth.scope, challenge.oauth.scope)
+    assert.equal(oauth.registration, "registered")
+    assert.equal(await server(), undefined)
+    await connect(post)
+    assert.equal(remote.authorizingClient, "generated-2")
+    assert.equal(remote.registrations.length, 2)
+    assert.equal(remote.exchanges, 2)
+    assert.equal(remote.calls, 0)
+  })
+
   test("MCP OAuth: concurrent group and private turns refresh once, retain rotations and never replay dispatched calls", async () => {
     const post = await setup("rotation")
     // Issue the first token in the past. Restore real time before ChatSession schedules alarms.
@@ -872,6 +907,107 @@ export function registerMcpOAuthTests({
     assert.match(await run(762, 725), /Found document/)
     assert.equal(remote.calls, 5)
   })
+
+  test("MCP OAuth: a late challenge cannot alter consent after reset, disable or account replacement", async () => {
+    const post = await setup("stale-consent")
+    const chat = 798
+    await admin(chat, "approve")
+    let saved = await connect(post)
+    remote.rejectCall = 403
+    remote.holdCall = true
+    for (const update of [800, 803, 806]) {
+      await duringScript(
+        () => send(chat, update, scriptPrompt(update, operation)),
+        async () => {
+          if (update === 800) assert.match(await send(chat, update + 1, "/reset"), /歸零/)
+          else if (update === 803) {
+            for (const enabled of [false, true]) {
+              const { id, revision } = saved
+              ;[saved] = (await post("", { action: "toggle", id, revision, enabled })).servers
+            }
+          } else saved = await connect(post, saved.revision)
+        },
+      )
+      await send(chat, update + 2, "still connected")
+      assert.match((await delivered(chat, update + 2)).text, /still connected/)
+      assert.ok(
+        !deliveries.some((d) => d.chat_id === chat && d.reply_parameters.message_id === update),
+      )
+      assert.equal((await server()).reconnect, false)
+      const info = await post("/discover", { ...connection, revision: saved.revision, login: true })
+      assert.equal(info.oauth.scope, "read")
+    }
+    assert.equal(remote.calls, 3)
+  })
+
+  for (const order of ["private", "group", "revoked"]) {
+    test(`MCP OAuth: concurrent challenges combine only current scopes (${order})`, async () => {
+      const post = await setup(`consent-${order}`)
+      const { revision } = await connect(post)
+      const chats = [789, -790]
+      const firstId = order === "private" ? 790 : order === "group" ? 792 : 794
+      const ids = [firstId, firstId + 1]
+      remote.scopes = ["write read", "delete read"].map((scope) => ({
+        scope,
+        started: Promise.withResolvers(),
+        resume: Promise.withResolvers(),
+      }))
+      try {
+        for (const [index, chat] of chats.entries()) {
+          await admin(chat, "approve")
+          const prompt = scriptPrompt(ids[index], operation)
+          await send(chat, ids[index], chat < 0 ? `@risebot ${prompt}` : prompt)
+          await Promise.race([
+            remote.scopes[index].started.promise,
+            wait(4000, null, { ref: false }).then(() => assert.fail("call not dispatched")),
+          ])
+        }
+        const first = order === "group" ? 1 : 0
+        const second = 1 - first
+        remote.scopes[first].resume.resolve()
+        assert.equal((await delivered(chats[first], ids[first])).text, warning)
+        const login = { ...connection, revision, login: true }
+        const initial = await post("/discover", login)
+        if (order === "revoked") {
+          await admin(chats[second], "pause")
+          await admin(chats[second], "resume")
+        }
+        remote.scopes[second].resume.resolve()
+        if (order === "revoked") {
+          await send(-790, 796, "@risebot after revocation")
+          assert.match((await delivered(-790, 796)).text, /after revocation/)
+          assert.ok(
+            !deliveries.some(
+              (d) => d.chat_id === -790 && d.reply_parameters.message_id === ids[second],
+            ),
+          )
+        } else {
+          assert.equal((await delivered(chats[second], ids[second])).text, warning)
+        }
+        await restart(state, env, "mcp-clock")
+        const { oauth } = await post("/discover", login)
+        const expected =
+          order === "revoked"
+            ? "read write"
+            : order === "group"
+              ? "read delete write"
+              : "read write delete"
+        assert.equal(oauth.scope, expected)
+        if (order !== "revoked")
+          await post(
+            "/oauth/start",
+            { ...connection, revision, fingerprint: initial.oauth.fingerprint },
+            409,
+          )
+        remote.expectedScope = expected
+        await connect(post, revision)
+        assert.equal(remote.calls, 2)
+        assert.equal(remote.registrations.length, 2)
+      } finally {
+        for (const gate of remote.scopes) gate.resume.resolve()
+      }
+    })
+  }
 
   for (const timing of ["during", "after"]) {
     test(`MCP OAuth: a scope challenge ${timing} another chat's refresh keeps both the new grant and the challenge`, async () => {

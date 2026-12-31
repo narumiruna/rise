@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context"
 import { AssistantEntry, Harness } from "@earendil-works/pi-durable"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { sessionTools } from "./codemode"
+import type { McpJob } from "./mcp"
 import { agentModels, defaultModel, type Snapshot } from "./models"
 import { selectStore } from "./workspace"
 
@@ -58,6 +59,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
       snapshot: Snapshot,
       permitted: (server?: string) => Promise<boolean>,
       isCurrent: () => boolean,
+      recoverMcp: McpJob["recoverMcp"],
     ) {
       const { provider, modelId, thinkingLevel = "off", revision = 0, version } = snapshot
       const existing = await root.agent(context)
@@ -103,8 +105,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env) {
             if (!snapshot.mcp?.some((s) => s.id === server) || !(await permitted(server))) return
             return env.ACCESS.getByName("admin").authorizeMcp(chatId, snapshot, server)
           },
-          recoverMcp: (server, ...args) =>
-            env.ACCESS.getByName("admin").recoverMcp(chatId, snapshot, server, ...args),
+          recoverMcp,
         })
       }
       const result = await submit(updateId, text).finally(() => activate(undefined))

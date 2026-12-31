@@ -120,7 +120,18 @@ export class ChatSession extends DurableObject {
         if (!(await permitted(server))) stale = true
         return !stale
       }
-      answer = await agent.answer(target.chatId, updateId, text, input.model, guard, current)
+      answer = await agent.answer(
+        target.chatId,
+        updateId,
+        text,
+        input.model,
+        guard,
+        current,
+        async (server, ...args) => {
+          if (!current() || !used.has(server)) return
+          return access.recoverMcp(target.chatId, input.model, [...used], server, ...args)
+        },
+      )
     }
     if (answer || used.size) {
       const status = await access.jobStatus(target.chatId, input.model, [...used])
