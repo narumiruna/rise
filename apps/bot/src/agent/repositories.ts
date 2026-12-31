@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer"
 import { Workspace } from "@cloudflare/computer"
-import { type Checkout, check, fileLimit } from "./git-client"
+import { type Checkout, check, fileLimit, validPart } from "./git-client"
 
 const MiB = 1024 * 1024
 export const pageBytes = 32 * 1024
@@ -48,7 +48,7 @@ export class Repositories {
   filePath(directory: string, path: string) {
     const full = workspacePath(directory, path)
     const [, , name, ...parts] = path.split("/")
-    if (parts.includes(".git")) check(!this.get(`${directory}/${name}`))
+    if (!parts.every(validPart)) check(!this.get(`${directory}/${name}`))
     return full
   }
 

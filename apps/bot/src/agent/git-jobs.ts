@@ -5,7 +5,7 @@ import { directoryFor, type Repositories, stage } from "./repositories"
 const key = "git-job"
 type Job = { id: number; request: CloneRequest; analysis?: boolean } & (
   | { phase: "queued" | "downloading" }
-  | { phase: "published"; repo: Checkout }
+  | { phase: "published"; repo: Checkout; inspected?: true }
   | { phase: "reply"; text: string }
 )
 
@@ -32,9 +32,21 @@ export class GitJobs {
   }
 
   scope(id: number, text: string, current: () => boolean, analysis?: string): GitScope {
+    // Pi can return a completed submission without repeating any of its reads.
+    const published = () => {
+      const job = this.get()
+      if (job?.id === id && job.phase === "published" && job.analysis && job.repo.dir === analysis)
+        return job
+    }
     return {
       text,
       analysis,
+      inspected: () => Boolean(published()?.inspected),
+      recordInspection: () => {
+        const job = published()
+        check(job && current())
+        if (!job.inspected) this.storage.kv.put<Job>(key, { ...job, inspected: true })
+      },
       queued: () => Boolean(this.get()),
       confirm: (request) => {
         check(current() && !analysis && !this.get())

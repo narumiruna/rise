@@ -146,6 +146,42 @@ export function registerGitTests({
     assert.deepEqual(traffic, transfer)
   })
 
+  test("Git: a restart after Pi inspected the repository reuses its completed analysis", async () => {
+    const state = "workspace-gate"
+    const id = 8136
+    await restart(state, {}, "workspace-seed")
+    await admin(id, "approve")
+    serve()
+    const prompt = scriptPrompt(1, `return ${cloneCall()}`, ` inspect ${url} after cloning`)
+    analysisPrompt(prompt, '/* hold */ return await tools.read({path:"demo/src/main.txt"})')
+    const offset = requests.length
+    const chat = await session(id)
+    let snapshot
+    await duringScript(
+      () => send(id, 1, prompt),
+      async () => {
+        snapshot = await chat.captureAnalysis()
+        const { job } = JSON.parse(snapshot)
+        assert.equal(job.phase, "published")
+        assert.equal(job.inspected, true)
+      },
+    )
+    const reply = (await delivered(id, 1)).text
+    assert.match(reply, /Bluebird entry/)
+    for (let i = 0; i < 100 && !(await chat.drained()); i++) await wait(10)
+    assert.ok(await chat.drained())
+    await chat.restoreAnalysis(snapshot)
+    await restart(state)
+    await send(id, 2, "continue")
+    await delivered(id, 2)
+    assert.deepEqual(
+      replies(id, 1).map((r) => r.text),
+      [reply, reply],
+    )
+    assert.deepEqual(prompts(offset), [prompt, `Git analysis: ${prompt}`, "continue"])
+    assert.deepEqual(traffic, transfer)
+  })
+
   test("Git: a failed analysis keeps the checkout and is not retried on delivery", async () => {
     const id = 8125
     await setup("git-no-analysis", id)
@@ -328,6 +364,21 @@ export function registerGitTests({
       assert.equal(output(await run(id, update, code, suffix)), true, JSON.stringify(args))
     }
     for (const [i, args] of invalid.entries()) await rejected(i + 1, args)
+    for (const [i, suffix] of ["?ref=main", ".git?token=test", "#readme", "/tree/main"].entries()) {
+      assert.equal(
+        output(
+          await run(
+            id,
+            15 + i,
+            `${requireDenied}
+        await denied("git_clone",{url:"${url}"})
+        return true`,
+            ` clone ${url}${suffix}`,
+          ),
+        ),
+        true,
+      )
+    }
     assert.deepEqual(traffic, [])
     cloned(await clone(id, 20))
     await rejected(21, { url })
@@ -470,6 +521,110 @@ export function registerGitTests({
         ),
       )[0],
       "file-0",
+    )
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: bound overlapping grep context before serializing cloned lines", async () => {
+    const id = 8137
+    await setup("git-oversized-grep", id)
+    const repo = repository({
+      "big.txt": `match${"\u0001".repeat(16000)}\n`.repeat(60),
+      "normal.txt": `word${"x".repeat(3000)}\n`.repeat(40),
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const result = output(
+      await run(
+        id,
+        2,
+        `${requireDenied}
+      await denied("grep",{query:"match",path:"demo/big.txt",context:10})
+      const args={query:"word",path:"demo/normal.txt",context:1}
+      const page=JSON.parse(await tools.grep(args))
+      const next=JSON.parse(await tools.grep({...args,offset:page.nextOffset}))
+      return [page.count,page.nextOffset,next.matches[0].line]`,
+      ),
+    )
+    assert.ok(result[0] > 0 && result[0] < 32)
+    assert.deepEqual(result, [result[0], result[0], result[0] + 1])
+    assert.equal(
+      output(
+        await run(
+          id,
+          3,
+          'return JSON.parse(await tools.git_status({dir:"/workspace/demo"})).clean',
+        ),
+      ),
+      true,
+    )
+  })
+
+  test("Git: a large .gitignore is tracked, not reparsed for each untracked path", async () => {
+    const id = 8138
+    await restart("git-ignore", {}, "workspace-seed")
+    await admin(id, "approve")
+    const repo = repository({
+      ".gitignore": `*.tmp\n#${"x".repeat(1024 * 1024 - 7)}`,
+      file: "initial",
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    await (await session(id)).seedUntracked(256)
+    const [paths, offset, diff] = output(
+      await run(
+        id,
+        2,
+        `const dir="/workspace/demo"
+      await tools.write({path:"demo/file",content:"revised"})
+      const status=JSON.parse(await tools.git_status({dir}))
+      return [status.files.map(f=>f.path),status.nextOffset,await tools.git_diff({dir})]`,
+      ),
+    )
+    assert.equal(offset, 32)
+    assert.ok(paths.some((p) => p.endsWith(".tmp")))
+    assert.match(diff, /\+revised/)
+    assert.doesNotMatch(diff, /\.tmp|\.gitignore/)
+    assert.deepEqual(traffic, transfer)
+  })
+
+  test("Git: unrepresentable names and non-UTF-8 or binary edits leave bytes and counters intact", async () => {
+    const id = 8139
+    await restart("git-encoding", {}, "workspace-seed")
+    await admin(id, "approve")
+    const repo = repository({
+      legacy: Buffer.from([255, 65, 66, 67]),
+      binary: "x\0ABC",
+      ".gitignore": "old",
+    })
+    serve(repo.respond)
+    cloned(await clone(id, 1), "/workspace/demo", repo)
+    const chat = await session(id)
+    const before = JSON.stringify((await chat.gitState()).repos)
+    const [clean, diff] = output(
+      await run(
+        id,
+        2,
+        `${requireDenied}
+      const dir="/workspace/demo"
+      for (const name of ["legacy","binary"])
+        await denied("edit",{path:"demo/"+name,edits:[{oldText:"ABC",newText:"xyz"}]})
+      for (const name of ["notes\\\\draft.txt","notes\\\\files/file",".Git/config"])
+        await denied("write",{path:"demo/"+name,content:"data"})
+      return [JSON.parse(await tools.git_status({dir})).clean,await tools.git_diff({dir})]`,
+      ),
+    )
+    assert.equal(clean, true)
+    assert.equal(diff, "No tracked changes.")
+    assert.equal(JSON.stringify((await chat.gitState()).repos), before)
+    assert.match(
+      await run(
+        id,
+        3,
+        `await tools.edit({path:"demo/.gitignore",edits:[{oldText:"old",newText:"new"}]})
+        return await tools.git_diff({dir:"/workspace/demo"})`,
+      ),
+      /\+new/,
     )
     assert.deepEqual(traffic, transfer)
   })

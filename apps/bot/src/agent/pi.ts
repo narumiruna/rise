@@ -130,7 +130,7 @@ export async function openAgent(ctx: DurableObjectState, env: Env, repos: Reposi
       storage.kv.delete("agent-submission")
       if (result.type !== "input" || result.status !== "done" || result.conversationId !== root.id)
         return
-      if (git?.analysis && !git.inspected) return
+      if (git?.analysis && !git.inspected()) return
       const entry = await root.commit((tx) => tx.entry(AssistantEntry, result.answer), context)
       if (entry?.conversationId !== root.id) return
       const message = entry.model?.find((item) => item.role === "assistant")

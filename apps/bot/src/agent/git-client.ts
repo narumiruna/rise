@@ -26,7 +26,7 @@ export function validPart(part: string) {
     part !== "." &&
     part !== ".." &&
     !/^\.git$/i.test(part) &&
-    !/[/\\\p{Cc}\uFFFD]/u.test(part)
+    !/[/\\\p{Cc}\p{Cs}\uFFFD]/u.test(part)
   )
 }
 
@@ -36,7 +36,7 @@ export function cloneRequest(text: string, url: string, dir?: string): CloneRequ
   check(match && validPart(match[2]))
   const repo = `https://github.com/${match[1]}/${match[2]}`
   const explicit =
-    /(?:^|[\s(<「『（：:、`"'])((?:https:\/\/github\.com\/)[a-z0-9-]+\/[a-z0-9._-]+)(?=$|[\s)>」』），。、？！,!?`"'])/gi
+    /(?:^|[\s(<「『（：:、`"'])((?:https:\/\/github\.com\/)[a-z0-9-]+\/[a-z0-9._-]+)(?=$|[\s)>」』），。、？！,!`"'])/gi
   check(
     Array.from(text.matchAll(explicit)).some(
       ([, link]) => link.toLowerCase().replace(/\.git$/, "") === repo.toLowerCase(),
@@ -166,7 +166,12 @@ function scopedClient(ws: Workspace, dir: string, download?: Download) {
           return fs.readdirSync(path(p))
         },
         async readFile(p: string, options?: Parameters<typeof fs.readFileSync>[1]) {
-          return fs.readFileSync(path(p), options)
+          path(p)
+          // GitIgnoreManager reads and parses every ancestor's rules per untracked
+          // path in parallel. Report all untracked files instead. Git still reads
+          // the actual bytes of a tracked .gitignore to hash and diff it.
+          if (p.endsWith("/.gitignore") && options === "utf8") return ""
+          return fs.readFileSync(p, options)
         },
         readlink: unsupported,
         symlink: unsupported,

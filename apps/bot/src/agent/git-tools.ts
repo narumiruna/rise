@@ -7,7 +7,8 @@ import { directoryFor, pageBytes, type Repositories, workspacePath } from "./rep
 export type GitScope = {
   text: string
   analysis?: string
-  inspected?: boolean
+  inspected(): boolean
+  recordInspection(): void
   queued(): boolean
   confirm(request: CloneRequest): void
 }
@@ -16,7 +17,7 @@ const descriptions = {
   git_clone:
     "Queue a public GitHub HTTPS URL explicitly provided in this message. Depth 1, default branch. dir defaults to /workspace/<repo>. Wait for the background job; do not read the new files yet.",
   git_status:
-    "Local changes, including untracked files, as JSON. Pass nextOffset as offset for the next page.",
+    "Local changes as JSON. Lists all untracked paths, even those matching .gitignore. Pass nextOffset as offset for the next page.",
   git_diff:
     "Local text changes to tracked files against HEAD. Optionally select one repository-relative file with path.",
   git_log: "Return the shallow local tip's short commit ID and title as JSON.",
@@ -148,7 +149,7 @@ export function gitTools(
             check(!job.git.analysis || input.dir === job.git.analysis)
             text = await query(repos, directory, name, input)
             check(live() && (await job.permitted()) && live())
-            job.git.inspected = true
+            if (job.git.analysis) job.git.recordInspection()
           }
           return { output: [{ type: "text", text }] }
         } catch {

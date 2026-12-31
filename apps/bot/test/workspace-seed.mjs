@@ -5,7 +5,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable"
 import { CodemodeStoreDoc } from "@earendil-works/pi-durable/codemode"
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare"
 import { defaultModel } from "../src/agent/models.ts"
-import { directoryFor, stage, workspacePath } from "../src/agent/repositories.ts"
+import { directoryFor, Repositories, stage, workspacePath } from "../src/agent/repositories.ts"
 import { selectStore } from "../src/agent/workspace.ts"
 import { ChatAccess as Access, ChatSession as Session } from "../src/index.ts"
 
@@ -88,6 +88,29 @@ export class ChatSession extends Session {
       job.repo = { ...request, ...repo, branch: "main" }
     }
     storage.kv.put("git-job", job)
+  }
+
+  async seedUntracked(count) {
+    const repos = new Repositories(this.ctx.storage)
+    const home = directoryFor(JSON.stringify([defaultModel.provider, null, 0]))
+    for (let i = 0; i < count; i++) {
+      await repos.write(home, `/workspace/demo/${i}.tmp`, new Uint8Array([65]))
+    }
+  }
+
+  captureAnalysis() {
+    const { sql, kv } = this.ctx.storage
+    const job = kv.get("git-job")
+    const row = sql.exec("SELECT * FROM telegram_inbox WHERE id = ?", job.id).one()
+    return JSON.stringify({ job, row })
+  }
+
+  restoreAnalysis(snapshot) {
+    // Simulate a stop after Pi committed its answer, before the alarm saved it.
+    const { sql, kv } = this.ctx.storage
+    const { job, row } = JSON.parse(snapshot)
+    sql.exec("INSERT INTO telegram_inbox (id,payload) VALUES (?,?)", row.id, row.payload)
+    kv.put("git-job", job)
   }
 
   setGitUsage(bytes) {

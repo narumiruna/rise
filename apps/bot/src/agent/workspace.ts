@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer"
 import {
   type CreatePiToolsOptions,
   type CreatePiToolsResult,
@@ -53,6 +54,7 @@ export async function selectStore(root: Conversation, destination: string) {
 
 const names = new Set(["read", "write", "edit", "ls", "find", "grep"])
 const root = "/workspace"
+const largeSearchPage = "Search page exceeds 32 KiB"
 const limits = { root, read: { maxBytes }, write: { maxBytes }, edit: { maxBytes } }
 
 export type WorkspaceJob = {
@@ -79,7 +81,19 @@ function scopedTools(repos: Repositories, destination: string, analysis?: string
   const files: CreatePiToolsOptions["workspace"]["fs"] & Pick<typeof fs, "lstat"> = {
     lstat: (path) => fs.lstat(path === root ? directory : physical(path)),
     stat: (path) => fs.stat(physical(path)),
-    readFile: (path, options) => fs.readFile(physical(path), options ?? {}),
+    async readFile(path, options) {
+      const full = physical(path)
+      // The editor requests the whole original, unlike paged reads. Validate
+      // the bytes it will edit before the SDK can replace invalid sequences.
+      if (!options && repos.get(`${directory}/${path.split("/")[2]}`)) {
+        if ((await fs.lstat(full)).size > maxBytes) throw new Error("File too large")
+        const data = await new Response(await fs.readFile(full)).arrayBuffer()
+        if (new Uint8Array(data).includes(0)) throw new Error("Binary file")
+        new TextDecoder("utf-8", { fatal: true }).decode(data)
+        return new Blob([data]).stream()
+      }
+      return fs.readFile(full, options ?? {})
+    },
     async readdir(path, options) {
       const dir = physical(path)
       if (!repos.get(dir)) return fs.readdir(dir, options)
@@ -109,7 +123,17 @@ function scopedTools(repos: Repositories, destination: string, analysis?: string
       if (options?.regex) throw new Error("Use literal search")
       const dir = physical(path)
       const exclude = repos.exclusions(dir, directory, options?.exclude)
-      return (await fs.grep(pattern, dir, { ...options, exclude })).map(visible)
+      const matches = await fs.grep(pattern, dir, { ...options, exclude })
+      // Computer stringifies the whole page, duplicating overlapping context.
+      // Its last lookahead row only determines whether nextOffset is present.
+      const count = Math.min(matches.length, (options?.limit ?? 33) - 1)
+      let budget = maxBytes
+      for (const match of matches.slice(0, count)) {
+        budget -= Buffer.byteLength(match.text)
+        for (const line of match.context ?? []) budget -= Buffer.byteLength(line.text)
+        if (budget < 0) throw new Error(largeSearchPage)
+      }
+      return matches.map(visible)
     },
   }
   const tools = createPiTools({ workspace: { fs: files }, ...limits })
@@ -130,12 +154,17 @@ async function boundedResult(
   for (;;) {
     abortSignal?.throwIfAborted()
     const result = await execute({ name, id, arguments: args }, { abortSignal })
-    if (result.isError) return
-    const bytes = result.content.reduce(
-      (total, item) =>
-        total + (item.type === "text" ? new TextEncoder().encode(item.text).length : Infinity),
-      0,
-    )
+    const retrySearch =
+      name === "grep" &&
+      result.isError &&
+      result.content.some((item) => item.type === "text" && item.text === largeSearchPage)
+    if (result.isError && !retrySearch) return
+    const bytes = retrySearch
+      ? maxBytes + 1
+      : result.content.reduce(
+          (total, item) => total + (item.type === "text" ? Buffer.byteLength(item.text) : Infinity),
+          0,
+        )
     if (bytes <= maxBytes) return { output: result.content }
     if (mutating)
       return {
@@ -203,14 +232,19 @@ export function workspaceTools(repos: Repositories, current: () => WorkspaceJob 
           if (!(await workspace.fs.lstat(directory)).isDirectory) throw new Error()
           const result = await boundedResult(execute, name, api.callId, input, abortSignal)
           if (result) {
-            if (job.git?.analysis) job.git.inspected = true
+            if (job.git?.analysis) job.git.recordInspection()
             return result
           }
         } catch {
           abortSignal?.throwIfAborted()
         }
         // The filesystem's raw errors can contain physical paths.
-        const hint = name === "read" ? ". Use a text file with lines shorter than 32 KiB." : ""
+        const hint =
+          name === "grep"
+            ? ". Reduce context or select shorter lines."
+            : name === "read" || name === "edit"
+              ? ". Use UTF-8 text with lines shorter than 32 KiB."
+              : ""
         return {
           isError: true,
           output: [{ type: "text", text: `${name} failed in /workspace${hint}` }],
