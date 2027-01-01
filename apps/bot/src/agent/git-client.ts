@@ -4,7 +4,8 @@ import type { Workspace } from "@cloudflare/computer"
 import { createGitClient, type GitClient } from "@cloudflare/computer/git"
 import { checkPack, packLimits } from "./git-pack"
 
-export const fileLimit = 4096
+export const fileLimit = 8192
+const treeEntryLimit = 16_384
 const MiB = 1024 * 1024
 
 export type CloneRequest = { url: string; dir: string }
@@ -103,7 +104,15 @@ function transport(download?: Download): typeof fetch {
     // The Git packet reader can stop before EOF. Check the complete response
     // before handing it any packets, including when Content-Length is absent.
     const data = await new Response(body).arrayBuffer()
-    return new Response(data, { headers: { "Content-Type": type } })
+    // Give the SDK the verified buffer directly. A Response constructed
+    // from an ArrayBuffer would copy the entire download again.
+    const verified = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(data))
+        controller.close()
+      },
+    })
+    return new Response(verified, { headers: { "Content-Type": type } })
   }
 }
 
@@ -136,7 +145,9 @@ async function inspectTree(
       signal.throwIfAborted()
       const path = prefix + entry.path
       check(
-        ++entries <= 8192 && validPart(entry.path) && request.dir.length + 1 + path.length <= 512,
+        ++entries <= treeEntryLimit &&
+          validPart(entry.path) &&
+          request.dir.length + 1 + path.length <= 512,
       )
       if (entry.mode === "040000") {
         await visit(entry.oid, `${path}/`)

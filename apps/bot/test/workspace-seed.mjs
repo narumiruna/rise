@@ -121,6 +121,17 @@ export class ChatSession extends Session {
     storage.kv.put("git-job", job)
   }
 
+  shortenCloneDeadline() {
+    // Only accelerate the expected two-minute timer. A different deadline
+    // leaves the held transfer pending and fails the delivery assertion.
+    const timeout = AbortSignal.timeout
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 120_000) return timeout.call(AbortSignal, ms)
+      AbortSignal.timeout = timeout
+      return AbortSignal.timeout(1000)
+    }
+  }
+
   async checkoutStats(request, oid) {
     const workspace = new Workspace({ storage: this.ctx.storage })
     const fs = workspace.provider()
@@ -145,8 +156,8 @@ export class ChatSession extends Session {
       const result = await checkout(workspace, dir, {
         request,
         permitted: async () => true,
-        capacity: 256 * 1024 * 1024,
-        signal: AbortSignal.any([guard.signal, AbortSignal.timeout(30000)]),
+        capacity: 1024 ** 3,
+        signal: AbortSignal.any([guard.signal, AbortSignal.timeout(120_000)]),
       })
       stats.files = result.files
       stats.changes = await localGit(workspace, dir).status({ dir })
@@ -174,7 +185,7 @@ export class ChatSession extends Session {
       peak = Math.max(peak, active)
       try {
         // Fail before collecting a page that could exceed Worker memory.
-        if (active > 4) throw new Error("Too many rows in flight")
+        if (active > 2) throw new Error("Too many rows in flight")
         return await grep(pattern, dir, options)
       } finally {
         active -= options.limit

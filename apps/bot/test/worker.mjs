@@ -227,6 +227,8 @@ async function start(
   assert.ok(wasm)
   worker = new Miniflare({
     cf: false,
+    // Exercise large clones with workerd's isolate limit, not the host's V8 default.
+    unsafeRuntimeEnv: { WORKERD_ISOLATE_MEMORY_MB: "128" },
     resourcePersistencePath: join(directory, state),
     handleStructuredLogs({ message, level }) {
       if (sensitive(message) || /ABCD-1234|KIMI-1234|XAI-1234/.test(message)) leakedLog = true
