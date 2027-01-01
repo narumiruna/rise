@@ -15,7 +15,10 @@ import cfConfig, { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
 import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
 
-const origin = "https://rise.fixture.workers.dev"
+const domain = "rise.narumi.dev"
+const origin = `https://${domain}`
+const customTarget = `${domain} (custom domain)`
+const previous = "https://rise.narumitw.workers.dev"
 const url = `${origin}/telegram/TestBot`
 const secrets = { BOT_TOKEN: "mock-bot", WEBHOOK_SECRET: "mock-webhook" }
 
@@ -24,11 +27,16 @@ function record(targets, workerName = "rise", version = "mock-version") {
 }
 
 test("only the last deployment can supply the Worker URL", () => {
-  const output = `${record([origin])}\n${record(["example.org", origin])}\n{"type":"build"}\n`
+  const output = `${record([previous])}\n${record([previous, customTarget])}\n{"type":"build"}\n`
   assert.equal(deployedWorkerUrl(output), origin)
-  assert.throws(() => deployedWorkerUrl(record([origin], "other")), /Webhook not registered/)
+  assert.equal(deployedWorkerUrl(record([origin])), origin)
+  assert.throws(() => deployedWorkerUrl(record([customTarget], "other")), /Webhook not registered/)
   for (const target of [
-    "http://rise.fixture.workers.dev",
+    previous,
+    "https://rise.fixture.workers.dev",
+    `http://${domain}`,
+    `${domain}.invalid (custom domain)`,
+    `${customTarget} [production: disabled]`,
     `${origin}.invalid`,
     `${origin}/path`,
     "https://other.fixture.workers.dev",
@@ -73,10 +81,42 @@ test("registers a new webhook, then verifies it", async (t) => {
 
 test("does not replace a different webhook or contact Telegram for an invalid origin", async (t) => {
   const calls = telegram(t, "https://other.example.org/telegram/TestBot")
-  await assert.rejects(registerWebhook("https://example.org", secrets), /workers.dev/)
+  for (const value of [
+    previous,
+    "https://rise.fixture.workers.dev",
+    "https://example.org",
+    `${origin}.invalid`,
+    `${origin}@example.org`,
+    `${origin}/path`,
+    `${origin}?query`,
+    `http://${domain}`,
+  ]) {
+    await assert.rejects(registerWebhook(value, secrets), /HTTPS/)
+  }
   assert.deepEqual(calls, [])
   await assert.rejects(registerWebhook(origin, secrets), /different webhook/)
   assert.deepEqual(calls, ["getMe", "getWebhookInfo"])
+})
+
+test("moves this bot's previous webhook directly to the configured custom domain", async (t) => {
+  const calls = telegram(t, `${previous}/telegram/TestBot`)
+  await registerWebhook(undefined, secrets)
+  assert.deepEqual(calls, registration)
+})
+
+test("migration cannot replace a different bot, host or path", async (t) => {
+  for (const current of [
+    `${previous}/telegram/AnotherBot`,
+    "https://rise.another.workers.dev/telegram/TestBot",
+    `${previous}/telegram/TestBot?other`,
+    `${previous}.invalid/telegram/TestBot`,
+  ]) {
+    await t.test(current, async (t) => {
+      const calls = telegram(t, current)
+      await assert.rejects(registerWebhook(origin, secrets), /different webhook/)
+      assert.deepEqual(calls, ["getMe", "getWebhookInfo"])
+    })
+  }
 })
 
 test("retrying the same URL fails if Telegram does not confirm it", async (t) => {
@@ -155,7 +195,7 @@ function deployment(t, args, fail) {
         assert.ok(!args.includes("--dry-run"))
         assert.ok(isAbsolute(output), "The report path must not depend on the child process cwd")
         if (!cf) assert.equal(config, rise)
-        writeFileSync(output, record(config === rise ? [origin] : [], name))
+        writeFileSync(output, record(config === rise ? [customTarget] : [], name))
       }
       if (config === fail) throw new Error("Deployment failed")
     },
@@ -245,6 +285,7 @@ test("cf selects the private sandbox and public app from the shared Worker confi
   assert.equal(privateWorker.name, "rise-sandbox")
   assert.equal(privateWorker.workersDev, false)
   assert.equal(privateWorker.previewUrls, false)
+  assert.equal(privateWorker.domains, undefined)
   assert.deepEqual(privateWorker.env, {})
   assert.deepEqual(privateWorker.exports.CodemodeSandbox, {
     type: "durable-object",
@@ -252,6 +293,11 @@ test("cf selects the private sandbox and public app from the shared Worker confi
   })
   const app = cfConfig({ mode: "rise" }).worker
   assert.equal(app.name, "rise")
+  const source = readWorker("rise")
+  assert.deepEqual(source.routes, [{ pattern: domain, custom_domain: true }])
+  assert.deepEqual(app.domains, [domain])
+  assert.equal(app.workersDev, false)
+  assert.equal(app.previewUrls, false)
   assert.equal(app.env.CODEMODE_SANDBOX.worker, privateWorker.name)
   assert.equal(app.env.CODEMODE_SANDBOX.exportName, "CodemodeSandbox")
   assert.equal(app.env.CHATS.exportName, "ChatSession")

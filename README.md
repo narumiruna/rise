@@ -56,9 +56,11 @@ Run `npm ci` at the repository root. You need a Cloudflare account and, for a ne
 
 ### Deployment
 
-Reserve two Worker names in the same account: `rise` and `rise-sandbox`. Check for name conflicts and review [resource limits and costs](#workspace-limits-and-costs) before deploying. Only `rise` needs a public URL. No tunnel is needed for its `workers.dev` URL.
+Reserve two Worker names in the same account: `rise` and `rise-sandbox`. Check for name conflicts and review [resource limits and costs](#workspace-limits-and-costs) before deploying. Only `rise` has a public URL. [`wrangler.jsonc`](wrangler.jsonc) configures `rise.narumi.dev` as a Cloudflare Custom Domain and disables `workers.dev` and preview URLs. Both deployment commands use this configuration.
 
-If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
+Use an active Cloudflare zone in the same account. If you self-host, replace `routes[0].pattern` with a hostname you control before deploying or registering a webhook. Check for existing DNS records and Worker assignments first. Cloudflare manages DNS and TLS for the custom domain. To use only `workers.dev` instead, remove `routes` and set `workers_dev` to `true`.
+
+If you are moving an existing installation to the new domain, follow [Changing the public URL](#changing-the-public-url) before deploying. If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) first. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
 
 1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. For local deployments, sign in with `npx wrangler login`. No `.env` file is required. If you switch from an API token to browser login, remove the token from `.env` and the shell first. For automated deployments, supply Wrangler credentials through your CI secret store.
 2. Prepare `.env.production` at the repository root. Keep only Worker secrets in this file. Never commit it.
@@ -83,12 +85,12 @@ just deploy --dry-run
 just deploy
 ```
 
-`just deploy` builds the admin page first. It then runs `cf deploy` in `apps/bot` for `rise-sandbox` and then `rise`, using the same Worker settings as the npm commands. If `cf` does not report a new version for a Worker, the command stops. It registers and verifies the webhook only after both deployments succeed. To retry registration alone, run `just webhook https://rise.your-subdomain.workers.dev` with your actual URL.
+`just deploy` builds the admin page first. It then runs `cf deploy` in `apps/bot` for `rise-sandbox` and then `rise`, using the same Worker settings as the npm commands. If `cf` does not report a new version for a Worker, the command stops. It registers and verifies the webhook only after both deployments succeed. To retry registration alone, run `just webhook`.
 
 ### Verification
 
 1. Send `/id` in a private chat with the bot.
-2. Open the Worker's HTTPS URL. Sign in with `ADMIN_TOKEN` and approve the returned `chat_id`. You can dismiss the optional passkey prompt without interrupting setup.
+2. Open the Worker's HTTPS URL (`https://rise.narumi.dev` for this deployment). Sign in with `ADMIN_TOKEN` and approve the returned `chat_id`. You can dismiss the optional passkey prompt without interrupting setup.
 3. Send a question and confirm that the bot replies.
 
 ## Usage
@@ -211,15 +213,20 @@ MCP servers receive the selected tool and its arguments. This can include messag
 - **Disconnect** removes the local OAuth credentials and pending login and disables the server. **Remove** also deletes the configuration. Neither revokes permission at the provider. Revoke it there if necessary.
 - **Unknown outcome:** Check the remote service before repeating an operation. Rise sends a warning if the model cannot answer after a tool call was sent, or if MCP access expires or needs new consent during a request. It suppresses the warning if the chat, model or a used server is no longer authorized, or if the request was reset. Rise does not automatically resubmit a dispatched `tools/call`. It cannot guarantee exactly-once execution across services. Disabling, revoking chat access or using `/reset` cannot undo an operation already sent.
 
+### Changing the public URL
+
+Keep the same `rise` Worker, Durable Objects and secrets. To move from `rise.narumitw.workers.dev` to `rise.narumi.dev` without cutting off the old URL first:
+
+1. Enable and test **Admin token** sign-in on the old site. Finish or cancel pending OAuth sign-ins.
+2. Temporarily set `workers_dev` to `true` in `wrangler.jsonc`. Keep the new custom domain in `routes`. Run `npm run deploy` without `--webhook`.
+3. Wait for HTTPS on the new site. Sign in with `ADMIN_TOKEN`, check the existing chats and register a new passkey. Sessions and passkeys do not transfer between sites. Update API clients and any manually registered MCP OAuth redirect URLs. Copy the exact URLs from the new site's MCP editor.
+4. Run `just webhook` and verify a reply to `/id`. Then restore `workers_dev` to `false` and redeploy. The old URL will stop serving requests; it will not redirect.
+
 ### Webhook Registration
 
-If webhook registration fails, retry without deploying again. Use the HTTPS URL that `cf` or Wrangler printed:
+Run `just webhook` or `npm run webhook` to register the configured HTTPS custom domain without deploying again. For a `workers.dev`-only installation, pass the exact URL from the deployment, for example `npm run webhook -- https://rise.your-subdomain.workers.dev`.
 
-```sh
-npm run webhook -- https://rise.your-subdomain.workers.dev
-```
-
-Send `/id` in a private chat with the bot to check that it replies.
+Registration moves the same bot's `/telegram/<username>` webhook from `rise.narumitw.workers.dev` to `rise.narumi.dev` without deleting pending updates. If another webhook is active, registration stops. Only if you recognize that URL and intend to replace it, follow step 2 of [Worker Migration](#worker-migration) first. Send `/id` in a private chat with the bot to check that it replies.
 
 ### Admin Access Recovery
 
@@ -234,7 +241,7 @@ Skip this section for new installations or if the Worker is already named `rise`
 
 1. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Verify that the new admin URL shows the existing chats and settings. If the rename fails or the data is missing, stop before deploying.
 2. Check the bot's URL with [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If it matches the old webhook, call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates. If you do not recognize the URL, stop and check the bot token.
-3. Follow [Webhook Registration](#webhook-registration) with your current Cloudflare account subdomain.
+3. Follow [Webhook Registration](#webhook-registration) with the new Worker URL.
 
 ### Upgrades and Recovery
 
@@ -288,7 +295,7 @@ Use only services whose DNS and paths you control or trust. Do not allow private
 
 See the [CI workflow](.github/workflows/ci.yml) for the Node.js version and test commands.
 
-Run both Workers together with the following command. Use test values only. The local AI binding is not required to test the admin UI and Telegram commands:
+Run both Workers together with the following command. The `dev` script keeps the local request origin instead of inferring it from the production route. Use test values only. The local AI binding is not required to test the admin UI and Telegram commands:
 
 ```sh
 npm run dev -- --local --var ADMIN_TOKEN:dev-check --var WEBHOOK_SECRET:dev-test-hook
