@@ -60,7 +60,7 @@ Reserve two Worker names in the same account: `rise` and `rise-sandbox`. Check f
 
 Use an active Cloudflare zone in the same account. If you self-host, replace `routes[0].pattern` with a hostname you control before deploying or registering a webhook. Check for existing DNS records and Worker assignments first. Cloudflare manages DNS and TLS for the custom domain. To use only `workers.dev` instead, remove `routes` and set `workers_dev` to `true`.
 
-If you are moving an existing installation to the new domain, follow [Changing the public URL](#changing-the-public-url) before deploying. If your existing Worker is not named `rise`, follow [Worker Migration](#worker-migration) first. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
+If your existing Worker is not named `rise`, start with [Worker Migration](#worker-migration), even if you are also changing domains. If it is already named `rise` and you are changing domains, follow [Changing the public URL](#changing-the-public-url) before deploying. For other upgrades, review [Upgrades and Recovery](#upgrades-and-recovery).
 
 1. Set `CLOUDFLARE_ACCOUNT_ID` in the shell. For local deployments, sign in with `npx wrangler login`. No `.env` file is required. If you switch from an API token to browser login, remove the token from `.env` and the shell first. For automated deployments, supply Wrangler credentials through your CI secret store.
 2. Prepare `.env.production` at the repository root. Keep only Worker secrets in this file. Never commit it.
@@ -220,13 +220,13 @@ Keep the same `rise` Worker, Durable Objects and secrets. To move from `rise.nar
 1. Enable and test **Admin token** sign-in on the old site. Finish or cancel pending OAuth sign-ins.
 2. Temporarily set `workers_dev` to `true` in `wrangler.jsonc`. Keep the new custom domain in `routes`. Run `npm run deploy` without `--webhook`.
 3. Wait for HTTPS on the new site. Sign in with `ADMIN_TOKEN`, check the existing chats and register a new passkey. Sessions and passkeys do not transfer between sites. Update API clients and any manually registered MCP OAuth redirect URLs. Copy the exact URLs from the new site's MCP editor.
-4. Run `just webhook` and verify a reply to `/id`. Then restore `workers_dev` to `false` and redeploy. The old URL will stop serving requests; it will not redirect.
+4. Follow [Webhook Registration](#webhook-registration) and verify a reply to `/id`. Then restore `workers_dev` to `false` and redeploy. The `workers.dev` URL will stop serving requests; it will not redirect.
 
 ### Webhook Registration
 
 Run `just webhook` or `npm run webhook` to register the configured HTTPS custom domain without deploying again. For a `workers.dev`-only installation, pass the exact URL from the deployment, for example `npm run webhook -- https://rise.your-subdomain.workers.dev`.
 
-Registration moves the same bot's `/telegram/<username>` webhook from `rise.narumitw.workers.dev` to `rise.narumi.dev` without deleting pending updates. If another webhook is active, registration stops. Only if you recognize that URL and intend to replace it, follow step 2 of [Worker Migration](#worker-migration) first. Send `/id` in a private chat with the bot to check that it replies.
+Registration moves the same bot's `/telegram/<username>` webhook from `rise.narumitw.workers.dev` to `rise.narumi.dev` without deleting pending updates. If another webhook is active, registration stops. Check [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If you do not recognize the URL, stop and check the bot token. If you intend to replace it, verify the new site first, then call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates and retry registration. Send `/id` in a private chat with the bot to check that it replies.
 
 ### Admin Access Recovery
 
@@ -239,9 +239,9 @@ Registration moves the same bot's `/telegram/<username>` webhook from `rise.naru
 
 Skip this section for new installations or if the Worker is already named `rise`. Deploying `rise` as a separate Worker does not carry over chat history, access rules or provider settings.
 
-1. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Verify that the new admin URL shows the existing chats and settings. If the rename fails or the data is missing, stop before deploying.
-2. Check the bot's URL with [`getWebhookInfo`](https://core.telegram.org/bots/api#getwebhookinfo). If it matches the old webhook, call [`deleteWebhook`](https://core.telegram.org/bots/api#deletewebhook) without dropping pending updates. If you do not recognize the URL, stop and check the bot token.
-3. Follow [Webhook Registration](#webhook-registration) with the new Worker URL.
+1. Enable and test **Admin token** sign-in on the old site. Finish or cancel pending OAuth sign-ins.
+2. [Rename the existing Worker](https://developers.cloudflare.com/api/workers/methods/edit/) to `rise` using its Worker ID. Keep the Durable Object class names, bot and secrets unchanged. Sign in at the renamed Worker's URL. If the rename fails or the existing chats or settings are missing, stop before deploying.
+3. If you are also adding a custom domain, continue at step 2 of [Changing the public URL](#changing-the-public-url). Deploy and verify the custom domain before replacing the webhook. For a rename only, follow [Webhook Registration](#webhook-registration) with the renamed Worker's URL.
 
 ### Upgrades and Recovery
 

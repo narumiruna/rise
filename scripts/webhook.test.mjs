@@ -13,9 +13,11 @@ import { isAbsolute, join, resolve } from "node:path"
 import { test } from "node:test"
 import cfConfig, { readWorker } from "../apps/bot/cloudflare.config.ts"
 import { deploy } from "./deploy.mjs"
-import { deployedWorkerUrl, registerWebhook } from "./webhook.mjs"
+import { webhookFor } from "./webhook.mjs"
 
+// The migration applies to this exact pair of hosts, even in a self-hosted checkout.
 const domain = "rise.narumi.dev"
+const { deployedWorkerUrl, registerWebhook } = webhookFor({ domains: [domain], workersDev: false })
 const origin = `https://${domain}`
 const customTarget = `${domain} (custom domain)`
 const previous = "https://rise.narumitw.workers.dev"
@@ -45,7 +47,7 @@ test("only the last deployment can supply the Worker URL", () => {
   }
 })
 
-function telegram(t, current, registered = url) {
+function telegram(t, current, { expected = url, registered = expected } = {}) {
   const calls = []
   t.mock.method(globalThis, "fetch", async (target, options) => {
     const method = new URL(target).pathname.split("/").at(-1)
@@ -62,7 +64,7 @@ function telegram(t, current, registered = url) {
     }
     assert.equal(method, "setWebhook")
     assert.deepEqual(JSON.parse(options.body), {
-      url,
+      url: expected,
       secret_token: secrets.WEBHOOK_SECRET,
       allowed_updates: ["message"],
     })
@@ -119,14 +121,36 @@ test("migration cannot replace a different bot, host or path", async (t) => {
   }
 })
 
+test("a self-hosted domain cannot take over the previous webhook", async (t) => {
+  const custom = webhookFor({ domains: ["rise.example.org"], workersDev: true })
+  const calls = telegram(t, `${previous}/telegram/TestBot`)
+  assert.throws(() => custom.deployedWorkerUrl(record([previous])), /Webhook not registered/)
+  await assert.rejects(custom.registerWebhook(undefined, secrets), /different webhook/)
+  assert.deepEqual(calls, ["getMe", "getWebhookInfo"])
+})
+
+test("workers.dev-only registration requires an explicit deployment URL", async (t) => {
+  const worker = webhookFor({ workersDev: true })
+  const address = "https://rise.fixture.workers.dev"
+  const calls = telegram(t, "", { expected: `${address}/telegram/TestBot` })
+  await assert.rejects(worker.registerWebhook(undefined, secrets), /HTTPS/)
+  assert.deepEqual(calls, [])
+  await worker.registerWebhook(worker.deployedWorkerUrl(record([address])), secrets)
+  assert.deepEqual(calls, registration)
+})
+
 test("retrying the same URL fails if Telegram does not confirm it", async (t) => {
-  const calls = telegram(t, url, "")
+  const calls = telegram(t, url, { registered: "" })
   await assert.rejects(registerWebhook(origin, secrets), /verification failed/)
   assert.deepEqual(calls, registration)
 })
 
 const sandbox = "wrangler.sandbox.jsonc"
 const rise = "wrangler.jsonc"
+const source = readWorker("rise")
+const host = source.routes?.[0]?.pattern
+const deployedOrigin = host ? `https://${host}` : "https://rise.fixture.workers.dev"
+const deployedTarget = host ? `${host} (custom domain)` : deployedOrigin
 const settings = { ...secrets, ADMIN_TOKEN: "mock-admin", ENCRYPTION_KEY: "ab".repeat(32) }
 
 test("checks all Rise settings before deploying the sandbox", async (t) => {
@@ -152,7 +176,7 @@ test("cf refuses a CI override that would deploy both Workers to the same name",
 })
 
 function deployment(t, args, fail) {
-  const calls = telegram(t, "")
+  const calls = telegram(t, "", { expected: `${deployedOrigin}/telegram/TestBot` })
   const result = deploy({
     args,
     settings: { ...settings, UNRELATED: "ignored" },
@@ -195,7 +219,7 @@ function deployment(t, args, fail) {
         assert.ok(!args.includes("--dry-run"))
         assert.ok(isAbsolute(output), "The report path must not depend on the child process cwd")
         if (!cf) assert.equal(config, rise)
-        writeFileSync(output, record(config === rise ? [customTarget] : [], name))
+        writeFileSync(output, record(config === rise ? [deployedTarget] : [], name))
       }
       if (config === fail) throw new Error("Deployment failed")
     },
@@ -257,7 +281,7 @@ for (const [worker, output] of [
   ["rise-sandbox", record(undefined, "rise-sandbox", null)],
   ["rise-sandbox", record([], "other")],
   ["rise-sandbox", '{"type":"build"}'],
-  ["rise", record([origin], "rise", null)],
+  ["rise", record([deployedTarget], "rise", null)],
 ]) {
   test(`cf stops if a successful process did not confirm ${worker}: ${output}`, async (t) => {
     const calls = telegram(t, "")
@@ -270,7 +294,7 @@ for (const [worker, output] of [
         const name = flags[2]
         calls.push(name)
         if (env.WRANGLER_OUTPUT_FILE_PATH) {
-          const ok = record(name === "rise" ? [origin] : [], name)
+          const ok = record(name === "rise" ? [deployedTarget] : [], name)
           writeFileSync(env.WRANGLER_OUTPUT_FILE_PATH, name === worker ? output : ok)
         }
       },
@@ -293,10 +317,12 @@ test("cf selects the private sandbox and public app from the shared Worker confi
   })
   const app = cfConfig({ mode: "rise" }).worker
   assert.equal(app.name, "rise")
-  const source = readWorker("rise")
-  assert.deepEqual(source.routes, [{ pattern: domain, custom_domain: true }])
-  assert.deepEqual(app.domains, [domain])
-  assert.equal(app.workersDev, false)
+  assert.deepEqual(
+    app.domains,
+    source.routes?.map((route) => route.pattern),
+  )
+  assert.equal(app.workersDev, source.workers_dev)
+  if (!host) assert.equal(app.workersDev, true)
   assert.equal(app.previewUrls, false)
   assert.equal(app.env.CODEMODE_SANDBOX.worker, privateWorker.name)
   assert.equal(app.env.CODEMODE_SANDBOX.exportName, "CodemodeSandbox")
