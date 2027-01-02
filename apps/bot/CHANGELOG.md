@@ -1,5 +1,35 @@
 # @narumitw/rise
 
+## 0.2.0
+
+### Minor Changes
+
+- [#29](https://github.com/narumiruna/rise/pull/29) [`57b0758`](https://github.com/narumiruna/rise/commit/57b07584ff6ea1580ef9a663bb98716c86aac25d) Thanks [@narumiruna](https://github.com/narumiruna)! - Add persistent per-chat workspaces and sandboxed JavaScript tools to Rise.
+
+- [#32](https://github.com/narumiruna/rise/pull/32) [`42f17a1`](https://github.com/narumiruna/rise/commit/42f17a152a0b46295d5716123d9377556ac8033a) Thanks [@narumiruna](https://github.com/narumiruna)! - Connect remote MCP servers in the admin page with OAuth, an encrypted Bearer token, or no authentication. Review their tools before enabling them for all approved, active Telegram groups and private chats.
+
+  Enter custom provider and MCP endpoints directly in the admin page. Review additional OAuth sites before connecting. Deployment origin lists no longer restrict saved providers.
+
+- [#34](https://github.com/narumiruna/rise/pull/34) [`d4a22c7`](https://github.com/narumiruna/rise/commit/d4a22c71fc26ca38c2e4f4e9345d04f514617dd2) Thanks [@narumiruna](https://github.com/narumiruna)! - Clone small public GitHub repositories into chat workspaces and inspect local Git changes.
+
+- [#37](https://github.com/narumiruna/rise/pull/37) [`03bf91c`](https://github.com/narumiruna/rise/commit/03bf91c909d39ce90ece4a935dc6ffa02bcdfbd1) Thanks [@narumiruna](https://github.com/narumiruna)! - Clone public GitHub repositories with up to 8,192 files and 128 MiB of content. The clone timeout is now 120 seconds, and each chat has 1 GiB of Git storage. The admin page shows the new limits.
+
+- [#36](https://github.com/narumiruna/rise/pull/36) [`5eb0ffd`](https://github.com/narumiruna/rise/commit/5eb0ffdf8adfd494036ff409646b810a23f16110) Thanks [@narumiruna](https://github.com/narumiruna)! - Clone larger public GitHub repositories in batches, remove the separate storage cap per repository, and show the higher Git limits in the admin page.
+
+- [#35](https://github.com/narumiruna/rise/pull/35) [`2ff3dc5`](https://github.com/narumiruna/rise/commit/2ff3dc5b4b1c51ca9018075d8e3e5e0dc254bf44) Thanks [@narumiruna](https://github.com/narumiruna)! - Add Git Settings to enable or disable all five built-in Git tools across approved Telegram chats without deleting workspace files or local edits.
+
+### Patch Changes
+
+- [#38](https://github.com/narumiruna/rise/pull/38) [`e8849e4`](https://github.com/narumiruna/rise/commit/e8849e42aae0632438cbfbfadee3753365908d39) Thanks [@narumiruna](https://github.com/narumiruna)! - Update `ws` to 8.23.4 to fix denial-of-service vulnerabilities in WebSocket handling.
+
+- [#31](https://github.com/narumiruna/rise/pull/31) [`ab64584`](https://github.com/narumiruna/rise/commit/ab645841ae03f7cd0b1b8edb6fb798227d6ed636) Thanks [@narumiruna](https://github.com/narumiruna)! - Use the Cloudflare CLI (`cf`) for `just deploy`. Run `just deploy --dry-run` to check both Workers without deploying or changing the Telegram webhook.
+
+- [#37](https://github.com/narumiruna/rise/pull/37) [`6f0eeed`](https://github.com/narumiruna/rise/commit/6f0eeed430d6201b8bd280d4c5470941485d6199) Thanks [@narumiruna](https://github.com/narumiruna)! - Serve Rise at https://rise.narumi.dev and move the same bot’s Telegram webhook from rise.narumitw.workers.dev. Keep localhost sign-in working in development.
+
+- [#33](https://github.com/narumiruna/rise/pull/33) [`ea6f953`](https://github.com/narumiruna/rise/commit/ea6f95395a7ffab87daf9af48a414f6be795251f) Thanks [@narumiruna](https://github.com/narumiruna)! - Include offline_access in the MCP OAuth review when the provider advertises it for token renewal. Explain when Rise rejects a token with unexpected permissions.
+- Updated dependencies [[`42f17a1`](https://github.com/narumiruna/rise/commit/42f17a152a0b46295d5716123d9377556ac8033a), [`ea6f953`](https://github.com/narumiruna/rise/commit/ea6f95395a7ffab87daf9af48a414f6be795251f), [`2ff3dc5`](https://github.com/narumiruna/rise/commit/2ff3dc5b4b1c51ca9018075d8e3e5e0dc254bf44)]:
+  - @narumitw/rise-contracts@0.2.0
+
 ## 0.1.2
 
 ### Patch Changes

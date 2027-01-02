@@ -1,5 +1,19 @@
 # @narumitw/rise-contracts
 
+## 0.2.0
+
+### Minor Changes
+
+- [#32](https://github.com/narumiruna/rise/pull/32) [`42f17a1`](https://github.com/narumiruna/rise/commit/42f17a152a0b46295d5716123d9377556ac8033a) Thanks [@narumiruna](https://github.com/narumiruna)! - Connect remote MCP servers in the admin page with OAuth, an encrypted Bearer token, or no authentication. Review their tools before enabling them for all approved, active Telegram groups and private chats.
+
+  Enter custom provider and MCP endpoints directly in the admin page. Review additional OAuth sites before connecting. Deployment origin lists no longer restrict saved providers.
+
+- [#35](https://github.com/narumiruna/rise/pull/35) [`2ff3dc5`](https://github.com/narumiruna/rise/commit/2ff3dc5b4b1c51ca9018075d8e3e5e0dc254bf44) Thanks [@narumiruna](https://github.com/narumiruna)! - Add Git Settings to enable or disable all five built-in Git tools across approved Telegram chats without deleting workspace files or local edits.
+
+### Patch Changes
+
+- [#33](https://github.com/narumiruna/rise/pull/33) [`ea6f953`](https://github.com/narumiruna/rise/commit/ea6f95395a7ffab87daf9af48a414f6be795251f) Thanks [@narumiruna](https://github.com/narumiruna)! - Include offline_access in the MCP OAuth review when the provider advertises it for token renewal. Explain when Rise rejects a token with unexpected permissions.
+
 ## 0.1.0
 
 ### Minor Changes
