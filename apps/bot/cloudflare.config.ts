@@ -30,6 +30,12 @@ export default function config({ mode }: { mode?: string }) {
       entrypoint: `../../${source.main}`,
       compatibilityDate: source.compatibility_date,
       compatibilityFlags: source.compatibility_flags,
+      domains: source.routes?.map((route) => {
+        if (typeof route === "string" || !route.custom_domain) {
+          throw new Error("Rise requires a custom domain, not a path or wildcard route.")
+        }
+        return route.pattern
+      }),
       workersDev: source.workers_dev,
       previewUrls: source.preview_urls,
       exports: source.exports,

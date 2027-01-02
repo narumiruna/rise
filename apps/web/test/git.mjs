@@ -168,7 +168,16 @@ test("Git limits identify all five tools and the checkout limits in every locale
   for (const [locale, catalog] of Object.entries(messages)) {
     const intl = createIntl({ locale, messages: catalog })
     const limits = intl.formatMessage(message("git.cloneLimits"), { clone: "git_clone" })
-    for (const text of ["git_clone", "GitHub", "4,096", "4 MiB", "16 MiB", "64 MiB", "256 MiB"])
+    for (const text of [
+      "git_clone",
+      "GitHub",
+      "8,192",
+      "8 MiB",
+      "24 MiB",
+      "128 MiB",
+      "1 GiB",
+      "120",
+    ])
       assert.match(limits, new RegExp(`(?<![0-9])${text}`), `${locale}: missing ${text}`)
     const local = { status: "git_status", diff: "git_diff", log: "git_log", branch: "git_branch" }
     const tools = intl.formatMessage(message("git.localTools"), local)

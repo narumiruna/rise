@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "start": "npm run dev",
-    "dev": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false wrangler dev -c wrangler.jsonc -c wrangler.sandbox.jsonc",
+    "dev": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false wrangler dev --no-infer-origin-from-routes -c wrangler.jsonc -c wrangler.sandbox.jsonc",
     "deploy": "node scripts/deploy.mjs",
     "webhook": "node scripts/webhook.mjs",
     "cf-typegen": "wrangler types apps/bot/worker-configuration.d.ts -c wrangler.jsonc -c wrangler.sandbox.jsonc",

@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer"
 import { Workspace } from "@cloudflare/computer"
 import { type Checkout, check, fileLimit, validPart } from "./git-client"
 
-const MiB = 1024 * 1024
+const chatCapacity = 1024 ** 3
 export const pageBytes = 32 * 1024
 export const stage = (id: number) => `/git-stage-${id}`
 export const directoryFor = (destination: string) => `/rise-${encodeURIComponent(destination)}`
@@ -56,7 +56,7 @@ export class Repositories {
     const { used } = this.storage.sql
       .exec<{ used: number }>("SELECT coalesce(sum(bytes), 0) AS used FROM git_repos")
       .one()
-    return 256 * MiB - used
+    return chatCapacity - used
   }
 
   available(directory: string, dir: string) {

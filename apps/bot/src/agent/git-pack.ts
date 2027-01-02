@@ -7,10 +7,10 @@ const MiB = 1024 * 1024
 // The SDK buffers a complete pack. Check its declared and actual expansion
 // before the SDK builds the index or starts writing the working tree.
 export const packLimits = {
-  bytes: 16 * MiB,
-  objects: 8192,
-  objectBytes: 4 * MiB,
-  expandedBytes: 64 * MiB,
+  bytes: 24 * MiB,
+  objects: 16_384,
+  objectBytes: 8 * MiB,
+  expandedBytes: 128 * MiB,
 }
 
 // Object headers share their first byte with the type. Delta sizes use all seven bits.

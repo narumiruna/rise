@@ -131,12 +131,12 @@ function scopedTools(repos: Repositories, destination: string, analysis?: string
       const dir = physical(path)
       const exclude = repos.exclusions(dir, directory, options?.exclude)
       // Computer collects complete lines before returning. A single match can
-      // hold a 4 MiB file, so never collect the full 33-row page at once.
+      // hold an 8 MiB file. Collect at most two matches before checking sizes.
       const total = options?.limit ?? 33
       const matches: Awaited<ReturnType<typeof fs.grep>> = []
       let budget = maxBytes
       while (matches.length < total) {
-        const limit = Math.min(4, total - matches.length)
+        const limit = Math.min(2, total - matches.length)
         const offset = (options?.offset ?? 0) + matches.length
         const batch = await fs.grep(pattern, dir, { ...options, exclude, offset, limit })
         for (const match of batch) {

@@ -114,7 +114,7 @@ export class GitJobs {
       const directory = directoryFor(destination)
       this.storage.kv.put<Job>(key, { ...job, phase: "downloading" })
       this.#active = new AbortController()
-      const signal = AbortSignal.any([this.#active.signal, AbortSignal.timeout(30000)])
+      const signal = AbortSignal.any([this.#active.signal, AbortSignal.timeout(120_000)])
       try {
         const repo = await checkout(this.repos.workspace, stage(id), {
           request,

@@ -7,5 +7,6 @@ deploy *args:
     node scripts/deploy.mjs --cf --webhook "$@"
 
 # Retry webhook registration without deploying the Worker.
-webhook url="https://rise.narumitw.workers.dev":
-    node scripts/webhook.mjs {{quote(url)}}
+[positional-arguments]
+webhook *args:
+    node scripts/webhook.mjs "$@"
